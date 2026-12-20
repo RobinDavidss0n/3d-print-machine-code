@@ -1,0 +1,22 @@
+{
+  "setting_id": "87b4234c-be20-5a63-b4eb-25a5d651af28",
+  "name": "Generic PETG HF - 0.4 HF nozzle",
+  "type": "filament",
+  "version": "2.1.0.19",
+  "base_id": "Generic PETG HF @BBL X1C",
+  "update_time": "1797521075",
+  "setting": {
+    "base_id": "GFSG96_00",
+    "inherits": "Generic PETG HF @BBL X1C",
+    "name": "Generic PETG HF - 0.4 HF nozzle",
+    "filament_settings_id": "\"Generic PETG HF - 0.4 HF nozzle\"",
+    "filament_flow_ratio": "0.97,0.97",
+    "filament_max_volumetric_speed": "18,18",
+    "nozzle_temperature": "250,250",
+    "nozzle_temperature_initial_layer": "230,230",
+    "pressure_advance": "0.045,0.045",
+    "type": "filament",
+    "version": "2.1.0.19",
+    "compatible_printers": "\"Bambu Lab X1 Carbon 0.4 nozzle\";\"Bambu Lab X1 Carbon 0.6 nozzle\";\"Bambu Lab X1 Carbon 0.8 nozzle\";\"Bambu Lab X1E 0.4 nozzle\";\"Bambu Lab X1E 0.6 nozzle\";\"Bambu Lab X1E 0.8 nozzle\";\"Bambu Lab P1S 0.8 nozzle\";\"Bambu Lab P1S 0.4 nozzle\";\"Bambu Lab P1S 0.6 nozzle\";\"Bambu Lab X1 0.4 nozzle\";\"Bambu Lab X1 0.6 nozzle\";\"Bambu Lab X1 0.8 nozzle\""
+  }
+}

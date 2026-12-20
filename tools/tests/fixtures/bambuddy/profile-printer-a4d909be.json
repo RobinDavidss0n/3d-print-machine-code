@@ -1,0 +1,22 @@
+{
+  "setting_id": "a4d909be-a237-58d5-b2e2-62ee99752edd",
+  "name": "P1S - 0.4 HF",
+  "type": "printer",
+  "version": "2.1.0.19",
+  "base_id": "Bambu Lab P1S 0.4 nozzle",
+  "update_time": "1797521079",
+  "setting": {
+    "base_id": "GM014",
+    "inherits": "Bambu Lab P1S 0.4 nozzle",
+    "name": "P1S - 0.4 HF",
+    "printer_notes": "steinwipe_before_abl\\nsteinwipe_after_tool_change",
+    "printer_settings_id": "P1S - 0.4 HF",
+    "retraction_length": "0.4,0.4",
+    "retraction_speed": "45,45",
+    "type": "printer",
+    "version": "2.1.0.19",
+    "z_hop": "0.2,0.2",
+    "machine_start_gcode": ";===== machine: P1S ========================\\n;===== date: 20231107 =====================\\n;===== turn on the HB fan & MC board fan =================\\nM104 S75 ;set extruder temp to turn on the HB fan and prevent filament oozing from nozzle",
+    "template_custom_gcode": ";BBS_P1_Template Custom G-code\\n;==========================================================\\n;----------------------LECKIESTEIN-------------------------\\n;=========================================================="
+  }
+}

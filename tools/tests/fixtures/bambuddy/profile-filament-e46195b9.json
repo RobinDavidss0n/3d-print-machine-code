@@ -1,0 +1,17 @@
+{
+  "setting_id": "e46195b9-fd05-580b-b0ae-2e6956a4eb39",
+  "name": "Generic PETG HF - 0.6 & 0.8 HF nozzle",
+  "type": "filament",
+  "version": "2.1.0.19",
+  "base_id": "Generic PETG HF @BBL X1C",
+  "update_time": "1797521075",
+  "setting": {
+    "base_id": "GFSG96_00",
+    "inherits": "Generic PETG HF @BBL X1C",
+    "name": "Generic PETG HF - 0.6 & 0.8 HF nozzle",
+    "filament_settings_id": "\"Generic PETG HF - 0.6 & 0.8 HF nozzle\"",
+    "nozzle_temperature": "250,250",
+    "type": "filament",
+    "version": "2.1.0.19"
+  }
+}

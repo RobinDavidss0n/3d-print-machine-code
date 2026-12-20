@@ -1,0 +1,12 @@
+{
+  "ams_id": 0,
+  "extruder_id": 0,
+  "filament_id": "GFG02",
+  "k_value": "0.03000",
+  "n_coef": "1.000",
+  "name": "Bambu PETG HF - 0.4 HF",
+  "nozzle_diameter": "0.4",
+  "nozzle_id": "HS00-0.4",
+  "nozzle_pos": null,
+  "tray_id": -1
+}

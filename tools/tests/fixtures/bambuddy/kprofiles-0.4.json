@@ -1,0 +1,35 @@
+{
+  "profiles": [
+    {
+      "slot_id": 290,
+      "extruder_id": 0,
+      "nozzle_id": "HS00-0.4",
+      "nozzle_diameter": "0.4",
+      "filament_id": "GFG02",
+      "name": "Bambu PETG HF",
+      "k_value": "0.02500",
+      "n_coef": "1.000",
+      "ams_id": 0,
+      "tray_id": -1,
+      "setting_id": "GFSG02_00",
+      "nozzle_pos": null,
+      "nozzle_sn": null
+    },
+    {
+      "slot_id": 317,
+      "extruder_id": 0,
+      "nozzle_id": "HS00-0.4",
+      "nozzle_diameter": "0.4",
+      "filament_id": "GFG02",
+      "name": "Bambu PETG HF - 0.4 HF",
+      "k_value": "0.03000",
+      "n_coef": "1.000",
+      "ams_id": 0,
+      "tray_id": -1,
+      "setting_id": "",
+      "nozzle_pos": null,
+      "nozzle_sn": null
+    }
+  ],
+  "nozzle_diameter": "0.4"
+}

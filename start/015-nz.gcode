@@ -1,5 +1,7 @@
-;===== machine: P1S ========================
-;===== date: 20231107 =====================
+; 3d-print-machine-code/start/015-nz.gcode
+; Bambu stock P1S 0.2 nozzle start G-code (OrcaSlicer 2.5.3, BBL profiles 02.08.00.16) + SteinWipe block
+;===== machine: P1S-0.2 ========================
+;===== date: 20251031 =====================
 ;===== turn on the HB fan & MC board fan =================
 M104 S75 ;set extruder temp to turn on the HB fan and prevent filament oozing from nozzle
 M710 A1 S255 ;turn on MC fan by default(P1S)
@@ -23,10 +25,9 @@ G29.1 Z{+0.0} ; clear z-trim value first
 M204 S10000 ; init ACC set to 10m/s^2
 
 ;===== heatbed preheat ====================
-M1002 gcode_claim_action : 2
+M1002 gcode_claim_action:54
 M140 S[bed_temperature_initial_layer_single] ;set bed temp
 M190 S[bed_temperature_initial_layer_single] ;wait for bed temp
-
 
 
 ;=============turn on fans to prevent PLA jamming=================
@@ -59,7 +60,7 @@ M620 S[initial_extruder]A   ; switch material if AMS exist
     G1 Y265
     M400
 M621 S[initial_extruder]A
-M620.1 E F{filament_max_volumetric_speed[initial_extruder]/2.4053*60} T{nozzle_temperature_range_high[initial_extruder]}
+M620.1 E F{flush_volumetric_speeds[initial_no_support_extruder]/2.4053*60} T{flush_temperatures[initial_no_support_extruder]}
 
 
 M412 S1 ; ===turn on filament runout detection===
@@ -230,7 +231,9 @@ M975 S1 ; turn on vibration supression
 
 ;=============turn on fans to prevent PLA jamming=================
 {if filament_type[initial_extruder]=="PLA"}
-    {if (bed_temperature[initial_extruder] >45)||(bed_temperature_initial_layer[initial_extruder] >45)}
+    {if (bed_temperature[initial_extruder] >50)||(bed_temperature_initial_layer[initial_extruder] >50)}
+    M106 P3 S255
+    {elsif (bed_temperature[initial_extruder] >45)||(bed_temperature_initial_layer[initial_extruder] >45)}
     M106 P3 S180
     {endif};Prevent PLA from jamming
 {endif}
@@ -277,10 +280,7 @@ M400
 ;===== for Textured PEI Plate , lower the nozzle as the nozzle was touching topmost of the texture when homing ==
 ;curr_bed_type={curr_bed_type}
 {if curr_bed_type=="Textured PEI Plate"}
-
-;CUSTOM CODE, used to be Z{-0.04}
-G29.1 Z{-0.07} ; for Textured PEI Plate
-
+G29.1 Z-0.04 ; for Textured PEI Plate
 {endif}
 ;========turn off light and wait extrude temperature =============
 M1002 gcode_claim_action : 0
