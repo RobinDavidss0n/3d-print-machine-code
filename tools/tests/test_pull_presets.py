@@ -1,0 +1,598 @@
+"""Spec of the pull-presets command.
+
+The command runs against a fake ssh that executes the real remote script
+locally, with a fake curl answering from Bambuddy answers recorded on
+2026-12-20 (tests/fixtures/bambuddy, trimmed, account id replaced).
+"""
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from urllib.parse import quote
+
+import pull_presets
+
+HERE = Path(__file__).resolve().parent
+FIXTURES = HERE / "fixtures" / "bambuddy"
+FAKE_SSH = HERE / "fakes" / "fake_ssh.py"
+FAKE_CURL = HERE / "fakes" / "fake_curl.py"
+
+HOST = "printer-vm"
+TEST_KEY = "test-api-key-5f3a9c"
+LIST = "/api/v1/orca-cloud/profiles"
+PRINTER_04_ID = "a4d909be-a237-58d5-b2e2-62ee99752edd"
+FILAMENT_06_ID = "e46195b9-fd05-580b-b0ae-2e6956a4eb39"
+
+
+def kprofiles_path(size):
+    return f"/api/v1/printers/1/kprofiles/?nozzle_diameter={size}"
+
+
+RECORDED_ROUTES = {
+    LIST: {"file": "profiles-list.json"},
+    f"{LIST}/{PRINTER_04_ID}": {"file": "profile-printer-a4d909be.json"},
+    f"{LIST}/d7d15d1a-2f64-5b2c-b40f-1cc73e448aff": {"file": "profile-printer-d7d15d1a.json"},
+    f"{LIST}/87b4234c-be20-5a63-b4eb-25a5d651af28": {"file": "profile-filament-87b4234c.json"},
+    f"{LIST}/{FILAMENT_06_ID}": {"file": "profile-filament-e46195b9.json"},
+    f"{LIST}/bc8883e5-ccbf-58de-ae1c-23f42cd20ff2": {"file": "profile-process-bc8883e5.json"},
+    kprofiles_path("0.2"): {"file": "kprofiles-0.2.json"},
+    kprofiles_path("0.4"): {"file": "kprofiles-0.4.json"},
+    kprofiles_path("0.6"): {"file": "kprofiles-0.6.json"},
+    kprofiles_path("0.8"): {"file": "kprofiles-0.8.json"},
+}
+
+RECORDED_FILES = {
+    "printer/P1S - 0.4 HF.json",
+    "printer/Bambu Lab P1S - 0.15.json",
+    "filament/Generic PETG HF - 0.4 HF nozzle.json",
+    "filament/Generic PETG HF - 0.6 & 0.8 HF nozzle.json",
+    "process/main - 0.4 nozzle.json",
+    "kprofiles/0.4/Bambu PETG HF.json",
+    "kprofiles/0.4/Bambu PETG HF - 0.4 HF.json",
+    "kprofiles/0.6/Bambu PETG HF - 0.6 HF nozzle.json",
+    "kprofiles/0.8/Bambu PETG HF - 0.8 HF.json",
+}
+
+
+def fixture(name):
+    return json.loads((FIXTURES / name).read_text())
+
+
+class Scenario:
+    """The Bambuddy host as the fakes see it: its API key, its answers,
+    and ways for ssh or curl to fail."""
+
+    def __init__(self, root):
+        self.dir = root / "remote"
+        key_dir = self.dir / "home" / ".config" / "bambuddy"
+        key_dir.mkdir(parents=True)
+        (key_dir / "api-key").write_text(TEST_KEY + "\n")
+        (self.dir / "bin").mkdir()
+        (self.dir / "bin" / "curl").symlink_to(FAKE_CURL)
+        self.config = {"routes": dict(RECORDED_ROUTES)}
+        self.listing = fixture("profiles-list.json")
+        self.ssh_cmd = [sys.executable, str(FAKE_SSH), str(self.dir)]
+
+    def answer(self, path, body, status=200):
+        """Bambuddy answers GET path with body (a str as is, else as JSON).
+        For the profile list this replaces the list built by list_with and
+        add_preset."""
+        text = body if isinstance(body, str) else json.dumps(body)
+        self.config["routes"][path] = {"body": text, "status": status}
+
+    def answer_with_file(self, path, name, status=200):
+        self.config["routes"][path] = {"file": name, "status": status}
+
+    def list_with(self, **types):
+        """The profile list with the given types replaced."""
+        self.listing.update(types)
+        self.config["routes"].pop(LIST, None)
+
+    def add_preset(self, kind, setting_id, name, setting):
+        """A preset in the profile list, with its detail answer."""
+        self.listing[kind].append({"setting_id": setting_id, "name": name, "type": kind,
+                                   "version": "2.1.0.19", "user_id": "redacted-user-id",
+                                   "updated_time": "1797521075", "is_custom": True})
+        self.config["routes"].pop(LIST, None)
+        self.answer(f"{LIST}/{quote(setting_id, safe='')}", {
+            "setting_id": setting_id, "name": name, "type": kind, "version": "2.1.0.19",
+            "base_id": setting.get("inherits"), "update_time": "1797521075", "setting": setting})
+
+    def ssh_fails(self, exit_code, stderr):
+        self.config["ssh"] = {"exit": exit_code, "stderr": stderr}
+
+    def ssh_hangs(self, seconds):
+        self.config["ssh"] = {"sleep": seconds}
+
+    def curl_fails(self, exit_code, stderr):
+        self.config["curl"] = {"exit": exit_code, "stderr": stderr}
+
+    def remove_api_key(self):
+        (self.dir / "home" / ".config" / "bambuddy" / "api-key").unlink()
+
+    def client(self, timeout=30):
+        routes = self.config["routes"]
+        if LIST not in routes:
+            routes[LIST] = {"body": json.dumps(self.listing), "status": 200}
+        (self.dir / "scenario.json").write_text(json.dumps(self.config))
+        return pull_presets.SshBambuddy(HOST, ssh_cmd=self.ssh_cmd, timeout=timeout)
+
+    def ssh_calls(self):
+        path = self.dir / "ssh-calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def curl_urls(self):
+        path = self.dir / "curl-calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def tree(folder):
+    """Every file under folder, relative path -> bytes."""
+    return {p.relative_to(folder).as_posix(): p.read_bytes()
+            for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+class PullTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.out = self.tmp / "presets"
+        self.remote = Scenario(self.tmp)
+
+    def run_pull(self, client=None, out=None):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = pull_presets.main(["--out", str(out or self.out)],
+                                     client=client or self.remote.client())
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def read(self, relpath):
+        return json.loads((self.out / relpath).read_text())
+
+    def prefill(self):
+        """A previous good pull plus a stale preset file that a successful
+        pull would remove; returns the folder's contents."""
+        code, _, err = self.run_pull()
+        self.assertEqual((code, err), (0, ""))
+        (self.out / "filament" / "Old preset.json").write_text('{"name": "Old preset"}\n')
+        return tree(self.out)
+
+
+class WritingPresets(PullTestCase):
+    def test_each_preset_and_k_profile_gets_its_own_file_in_its_type_folder(self):
+        code, _, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+
+    def test_a_printer_preset_file_holds_its_settings_without_sync_fields(self):
+        self.run_pull()
+
+        self.assertEqual(self.read("printer/P1S - 0.4 HF.json"), {
+            "inherits": "Bambu Lab P1S 0.4 nozzle",
+            "machine_start_gcode": ";===== machine: P1S ========================\\n"
+                                   ";===== date: 20231107 =====================\\n"
+                                   ";===== turn on the HB fan & MC board fan =================\\n"
+                                   "M104 S75 ;set extruder temp to turn on the HB fan and prevent filament oozing from nozzle",
+            "name": "P1S - 0.4 HF",
+            "printer_notes": "steinwipe_before_abl\\nsteinwipe_after_tool_change",
+            "printer_settings_id": "P1S - 0.4 HF",
+            "retraction_length": "0.4,0.4",
+            "retraction_speed": "45,45",
+            "template_custom_gcode": ";BBS_P1_Template Custom G-code\\n"
+                                     ";==========================================================\\n"
+                                     ";----------------------LECKIESTEIN-------------------------\\n"
+                                     ";==========================================================",
+            "type": "printer",
+            "z_hop": "0.2,0.2",
+        })
+
+    def test_a_filament_preset_file_holds_its_settings_without_sync_fields(self):
+        self.run_pull()
+
+        self.assertEqual(self.read("filament/Generic PETG HF - 0.4 HF nozzle.json"), {
+            "compatible_printers": '"Bambu Lab X1 Carbon 0.4 nozzle";"Bambu Lab X1 Carbon 0.6 nozzle";'
+                                   '"Bambu Lab X1 Carbon 0.8 nozzle";"Bambu Lab X1E 0.4 nozzle";'
+                                   '"Bambu Lab X1E 0.6 nozzle";"Bambu Lab X1E 0.8 nozzle";'
+                                   '"Bambu Lab P1S 0.8 nozzle";"Bambu Lab P1S 0.4 nozzle";'
+                                   '"Bambu Lab P1S 0.6 nozzle";"Bambu Lab X1 0.4 nozzle";'
+                                   '"Bambu Lab X1 0.6 nozzle";"Bambu Lab X1 0.8 nozzle"',
+            "filament_flow_ratio": "0.97,0.97",
+            "filament_max_volumetric_speed": "18,18",
+            "filament_settings_id": '"Generic PETG HF - 0.4 HF nozzle"',
+            "inherits": "Generic PETG HF @BBL X1C",
+            "name": "Generic PETG HF - 0.4 HF nozzle",
+            "nozzle_temperature": "250,250",
+            "nozzle_temperature_initial_layer": "230,230",
+            "pressure_advance": "0.045,0.045",
+            "type": "filament",
+        })
+
+    def test_a_process_preset_file_holds_its_settings_without_sync_fields(self):
+        self.run_pull()
+
+        self.assertEqual(self.read("process/main - 0.4 nozzle.json"), {
+            "inherits": "0.20mm Standard @BBL X1C",
+            "name": "main - 0.4 nozzle",
+            "print_settings_id": "main - 0.4 nozzle",
+            "seam_position": "aligned_back",
+            "sparse_infill_density": "10%",
+            "sparse_infill_pattern": "gyroid",
+            "top_shell_layers": "4",
+            "type": "print",
+        })
+
+    def test_a_k_profile_file_holds_the_calibration_without_printer_slot_ids(self):
+        self.run_pull()
+
+        self.assertEqual(self.read("kprofiles/0.4/Bambu PETG HF - 0.4 HF.json"), {
+            "ams_id": 0,
+            "extruder_id": 0,
+            "filament_id": "GFG02",
+            "k_value": "0.03000",
+            "n_coef": "1.000",
+            "name": "Bambu PETG HF - 0.4 HF",
+            "nozzle_diameter": "0.4",
+            "nozzle_id": "HS00-0.4",
+            "nozzle_pos": None,
+            "tray_id": -1,
+        })
+
+    def test_files_are_json_with_sorted_keys_two_space_indent_and_a_final_newline(self):
+        self.run_pull()
+
+        self.assertEqual((self.out / "kprofiles/0.8/Bambu PETG HF - 0.8 HF.json").read_text(), (
+            "{\n"
+            '  "ams_id": 0,\n'
+            '  "extruder_id": 0,\n'
+            '  "filament_id": "GFG02",\n'
+            '  "k_value": "0.02500",\n'
+            '  "n_coef": "1.000",\n'
+            '  "name": "Bambu PETG HF - 0.8 HF",\n'
+            '  "nozzle_diameter": "0.8",\n'
+            '  "nozzle_id": "HS00-0.8",\n'
+            '  "nozzle_pos": null,\n'
+            '  "tray_id": -1\n'
+            "}\n"))
+
+    def test_non_ascii_text_is_written_as_is(self):
+        self.remote.add_preset("filament", "11111111-0000-0000-0000-000000000001", "PETG vit – 0.4",
+                               {"name": "PETG vit – 0.4", "type": "filament", "filament_notes": "Torka 4 h i 65 °C"})
+
+        self.run_pull()
+
+        self.assertIn('"filament_notes": "Torka 4 h i 65 °C"',
+                      (self.out / "filament/PETG vit – 0.4.json").read_text(encoding="utf-8"))
+
+    def test_a_nozzle_size_without_k_profiles_gets_no_folder(self):
+        self.run_pull()
+
+        self.assertFalse((self.out / "kprofiles" / "0.2").exists())
+
+    def test_k_profiles_with_the_same_name_on_two_nozzle_sizes_both_get_a_file(self):
+        k06 = fixture("kprofiles-0.6.json")
+        k06["profiles"][0]["name"] = "Bambu PETG HF"
+        self.remote.answer(kprofiles_path("0.6"), k06)
+
+        code, _, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.read("kprofiles/0.4/Bambu PETG HF.json")["k_value"], "0.02500")
+        self.assertEqual(self.read("kprofiles/0.6/Bambu PETG HF.json")["nozzle_id"], "HS00-0.6")
+
+    def test_volatile_ids_timestamps_and_version_stamps_are_left_out(self):
+        self.remote.add_preset("printer", "22222222-0000-0000-0000-000000000002", "P1S stamped", {
+            "name": "P1S stamped", "type": "printer", "inherits": "Bambu Lab P1S 0.4 nozzle",
+            "base_id": "GM014", "version": "2.5.0.3", "setting_id": "PMUS123", "user_id": "998877",
+            "updated_time": "1797521999", "update_time": "1797521999", "is_custom": "1",
+            "z_hop": "0.4,0.4"})
+        k04 = fixture("kprofiles-0.4.json")
+        k04["profiles"][1]["nozzle_sn"] = "NZ0123456789"
+        self.remote.answer(kprofiles_path("0.4"), k04)
+
+        self.run_pull()
+
+        self.assertEqual(self.read("printer/P1S stamped.json"), {
+            "inherits": "Bambu Lab P1S 0.4 nozzle", "name": "P1S stamped", "type": "printer",
+            "z_hop": "0.4,0.4"})
+        self.assertNotIn("nozzle_sn", self.read("kprofiles/0.4/Bambu PETG HF - 0.4 HF.json"))
+
+    def test_the_summary_says_how_many_files_of_each_kind_were_written(self):
+        _, out, _ = self.run_pull()
+
+        self.assertEqual(out, f"Wrote 9 files to {self.out}: 2 printer, 2 filament, 1 process, 4 K-profiles\n")
+
+    def test_pulling_twice_with_the_same_answers_changes_nothing(self):
+        self.run_pull()
+        first = tree(self.out)
+
+        code, _, _ = self.run_pull()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(tree(self.out), first)
+
+
+class SecretFields(PullTestCase):
+    SECRETS = {
+        "print_host": "192.168.1.50",
+        "print_host_webui": "http://192.168.1.50/secret-ui",
+        "printhost_apikey": "apikey-value-1",
+        "printhost_user": "host-user-value",
+        "printhost_password": "password-value-2",
+        "printhost_authorization_type": "key",
+        "access_code": "12345678",
+        "cloud_token": "token-value-3",
+        "mqtt_secret": "secret-value-4",
+        "upload": {"api_key": "nested-key-value-5", "port": "80"},
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.remote.add_preset("printer", "33333333-0000-0000-0000-000000000003", "P1S with host",
+                               {"name": "P1S with host", "type": "printer", "z_hop": "0.4,0.4", **self.SECRETS})
+
+    def test_secret_looking_fields_are_left_out_of_the_file(self):
+        self.run_pull()
+
+        self.assertEqual(self.read("printer/P1S with host.json"), {
+            "name": "P1S with host", "type": "printer", "upload": {"port": "80"}, "z_hop": "0.4,0.4"})
+
+    def test_the_output_names_the_fields_left_out_but_never_their_values(self):
+        _, out, err = self.run_pull()
+
+        self.assertIn("Left out secret-looking fields in printer/P1S with host.json: access_code, cloud_token, "
+                      "mqtt_secret, print_host, print_host_webui, printhost_apikey, "
+                      "printhost_authorization_type, printhost_password, printhost_user, upload.api_key\n", out)
+        for value in ["192.168.1.50", "apikey-value-1", "host-user-value", "password-value-2",
+                      "12345678", "token-value-3", "secret-value-4", "nested-key-value-5"]:
+            self.assertNotIn(value, out + err)
+
+    def test_the_api_key_never_leaves_the_bambuddy_host(self):
+        _, out, err = self.run_pull()
+
+        self.assertTrue(self.remote.ssh_calls())
+        for call in self.remote.ssh_calls():
+            self.assertNotIn(TEST_KEY, " ".join(call))
+        self.assertNotIn(TEST_KEY, out + err)
+        for content in tree(self.out).values():
+            self.assertNotIn(TEST_KEY.encode(), content)
+
+
+class StaleFiles(PullTestCase):
+    def test_a_preset_deleted_from_orca_has_its_file_removed_and_the_rest_stay(self):
+        self.run_pull()
+        self.remote.list_with(filament=[p for p in fixture("profiles-list.json")["filament"]
+                                        if p["setting_id"] != FILAMENT_06_ID])
+
+        code, out, _ = self.run_pull()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(set(tree(self.out)),
+                         RECORDED_FILES - {"filament/Generic PETG HF - 0.6 & 0.8 HF nozzle.json"})
+        self.assertIn("Removed filament/Generic PETG HF - 0.6 & 0.8 HF nozzle.json\n", out)
+
+    def test_a_k_profile_gone_from_the_printer_has_its_file_and_empty_folder_removed(self):
+        self.run_pull()
+        self.remote.answer(kprofiles_path("0.8"), {"profiles": [], "nozzle_diameter": "0.8"})
+
+        code, out, _ = self.run_pull()
+
+        self.assertEqual(code, 0)
+        self.assertFalse((self.out / "kprofiles" / "0.8").exists())
+        self.assertIn("Removed kprofiles/0.8/Bambu PETG HF - 0.8 HF.json\n", out)
+
+    def test_files_that_are_not_preset_files_are_left_alone(self):
+        self.run_pull()
+        (self.out / "filament" / "notes.txt").write_text("keep me")
+        (self.out / "README.md").write_text("keep me too")
+        (self.out / "elsewhere").mkdir()
+        (self.out / "elsewhere" / "other.json").write_text("{}")
+        self.remote.list_with(filament=[])
+
+        self.run_pull()
+
+        self.assertEqual((self.out / "filament" / "notes.txt").read_text(), "keep me")
+        self.assertEqual((self.out / "README.md").read_text(), "keep me too")
+        self.assertEqual((self.out / "elsewhere" / "other.json").read_text(), "{}")
+        self.assertEqual([p.name for p in (self.out / "filament").iterdir()], ["notes.txt"])
+
+
+class FileNames(PullTestCase):
+    CASES = [
+        ("slash", "PETG 0.4/0.6", "PETG 0.4_0.6.json"),
+        ("characters Windows forbids", 'a\\b:c*d?e"f<g>h|i', "a_b_c_d_e_f_g_h_i.json"),
+        ("control character", "tab\there", "tab_here.json"),
+        ("leading and trailing spaces", "  PLA  ", "PLA.json"),
+        ("trailing dot", "PLA.", "PLA.json"),
+        ("leading dot", ".hidden", "_hidden.json"),
+        ("only dots", "..", "_.json"),
+        ("Windows device name", "CON", "CON_.json"),
+        ("Windows device name with extension", "nul.backup", "nul.backup_.json"),
+        ("ampersand and spaces are kept", "PETG & PLA - 0.4", "PETG & PLA - 0.4.json"),
+    ]
+
+    def test_names_with_characters_unsafe_for_file_names_get_safe_file_names(self):
+        for label, name, expected in self.CASES:
+            with self.subTest(label):
+                self.setUp()
+                self.remote.list_with(filament=[], printer=[], process=[])
+                self.remote.add_preset("filament", "44444444-0000-0000-0000-000000000004", name,
+                                       {"name": name, "type": "filament"})
+
+                code, _, err = self.run_pull()
+
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual([p.name for p in (self.out / "filament").iterdir()], [expected])
+                self.assertEqual(self.read(f"filament/{expected}")["name"], name)
+
+    def test_two_names_that_map_to_the_same_file_stop_the_pull_and_nothing_changes(self):
+        before = self.prefill()
+        self.remote.add_preset("filament", "55555555-0000-0000-0000-000000000005", "PETG 0.4/0.6",
+                               {"name": "PETG 0.4/0.6", "type": "filament"})
+        self.remote.add_preset("filament", "66666666-0000-0000-0000-000000000006", "PETG 0.4:0.6",
+                               {"name": "PETG 0.4:0.6", "type": "filament"})
+
+        code, out, err = self.run_pull()
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "pull-presets: 'PETG 0.4/0.6' and 'PETG 0.4:0.6' would both be written to "
+                              "filament/PETG 0.4_0.6.json; rename one of them\nNothing was written.\n")
+        self.assertEqual(tree(self.out), before)
+
+    def test_names_that_differ_only_in_case_count_as_the_same_file(self):
+        self.remote.add_preset("process", "77777777-0000-0000-0000-000000000007", "Main - 0.4 Nozzle",
+                               {"name": "Main - 0.4 Nozzle", "type": "print"})
+
+        code, _, err = self.run_pull()
+
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "pull-presets: 'main - 0.4 nozzle' and 'Main - 0.4 Nozzle' would both be written to "
+                              "process/main - 0.4 nozzle.json; rename one of them\nNothing was written.\n")
+
+
+class MalformedAnswers(PullTestCase):
+    CASES = [
+        ("profile list is not JSON", LIST, "<html>502 Bad Gateway</html>",
+         f"unexpected answer from Bambuddy for GET {LIST}: not JSON"),
+        ("profile list is not an object", LIST, ["filament"],
+         f"unexpected answer from Bambuddy for GET {LIST}: no list of printer profiles"),
+        ("profile list lacks a type", LIST, {"filament": [], "printer": []},
+         f"unexpected answer from Bambuddy for GET {LIST}: no list of process profiles"),
+        ("profile entry without an id", LIST, {"filament": [{"name": "PETG"}], "printer": [], "process": []},
+         f"unexpected answer from Bambuddy for GET {LIST}: a filament profile without a setting_id or name"),
+        ("profile detail without settings", f"{LIST}/{PRINTER_04_ID}",
+         {"setting_id": PRINTER_04_ID, "name": "P1S - 0.4 HF", "type": "printer"},
+         f"unexpected answer from Bambuddy for GET {LIST}/{PRINTER_04_ID}: no settings in the answer"),
+        ("profile detail with empty settings", f"{LIST}/{PRINTER_04_ID}",
+         {"setting_id": PRINTER_04_ID, "name": "P1S - 0.4 HF", "type": "printer", "setting": {}},
+         f"unexpected answer from Bambuddy for GET {LIST}/{PRINTER_04_ID}: no settings in the answer"),
+        ("K-profile answer without a list", kprofiles_path("0.4"), {"nozzle_diameter": "0.4"},
+         f"unexpected answer from Bambuddy for GET {kprofiles_path('0.4')}: no list of K-profiles"),
+        ("K-profile without a name", kprofiles_path("0.4"),
+         {"profiles": [{"k_value": "0.02", "nozzle_diameter": "0.4"}], "nozzle_diameter": "0.4"},
+         f"unexpected answer from Bambuddy for GET {kprofiles_path('0.4')}: a K-profile without a name"),
+    ]
+
+    def test_a_malformed_answer_stops_the_pull_with_its_reason_and_nothing_changes(self):
+        for label, path, body, message in self.CASES:
+            with self.subTest(label):
+                self.setUp()
+                before = self.prefill()
+                self.remote.answer(path, body)
+
+                code, out, err = self.run_pull()
+
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err, f"pull-presets: {message}\nNothing was written.\n")
+                self.assertEqual(tree(self.out), before)
+
+
+class FailedFetches(PullTestCase):
+    def assert_fails_without_changes(self, before, message, client=None):
+        code, out, err = self.run_pull(client=client)
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, f"pull-presets: {message}\nNothing was written.\n")
+        self.assertEqual(tree(self.out), before)
+
+    def test_ssh_failing_to_connect_is_reported_with_ssh_own_message(self):
+        before = self.prefill()
+        self.remote.ssh_fails(255, "ssh: connect to host printer-vm port 22: Connection refused\n")
+
+        self.assert_fails_without_changes(
+            before, "could not ssh to printer-vm: ssh: connect to host printer-vm port 22: Connection refused")
+
+    def test_bambuddy_not_running_is_reported_as_unreachable(self):
+        before = self.prefill()
+        self.remote.curl_fails(7, "curl: (7) Failed to connect to localhost port 8088 after 0 ms: "
+                                  "Couldn't connect to server\n")
+
+        self.assert_fails_without_changes(
+            before, "could not reach Bambuddy at http://localhost:8088 on printer-vm: curl: (7) Failed to "
+                    "connect to localhost port 8088 after 0 ms: Couldn't connect to server")
+
+    def test_bambuddy_not_signed_in_to_orca_cloud_is_reported_with_its_reason(self):
+        before = self.prefill()
+        self.remote.answer(LIST, {"detail": "Orca Cloud is not connected — sign in first."}, status=401)
+
+        self.assert_fails_without_changes(
+            before, f"Bambuddy refused GET {LIST} (HTTP 401): Orca Cloud is not connected — sign in first.")
+
+    def test_a_profile_gone_between_list_and_detail_is_reported_and_nothing_changes(self):
+        before = self.prefill()
+        self.remote.answer_with_file(f"{LIST}/{PRINTER_04_ID}", "error-404-profile.json", status=404)
+
+        self.assert_fails_without_changes(
+            before, f"Bambuddy refused GET {LIST}/{PRINTER_04_ID} (HTTP 404): Orca Cloud profile "
+                    "'does-not-exist' not found (scanned 23 profiles)")
+
+    def test_the_printer_being_offline_for_k_profiles_is_reported_and_nothing_changes(self):
+        before = self.prefill()
+        self.remote.answer(kprofiles_path("0.6"), {"detail": "Printer not connected"}, status=400)
+
+        self.assert_fails_without_changes(
+            before, f"Bambuddy refused GET {kprofiles_path('0.6')} (HTTP 400): Printer not connected")
+
+    def test_an_error_answer_that_is_not_json_is_reported_as_given(self):
+        before = self.prefill()
+        self.remote.answer(LIST, "Bad Gateway", status=502)
+
+        self.assert_fails_without_changes(before, f"Bambuddy refused GET {LIST} (HTTP 502): Bad Gateway")
+
+    def test_a_missing_api_key_on_the_host_is_reported(self):
+        before = self.prefill()
+        self.remote.remove_api_key()
+
+        calls_before = len(self.remote.curl_urls())
+
+        self.assert_fails_without_changes(before, "no Bambuddy API key in ~/.config/bambuddy/api-key on printer-vm")
+        self.assertEqual(len(self.remote.curl_urls()), calls_before)
+
+    def test_a_host_that_does_not_answer_in_time_is_reported(self):
+        before = self.prefill()
+        self.remote.ssh_hangs(5)
+
+        self.assert_fails_without_changes(
+            before, f"no answer from printer-vm within 0.5 s for GET {LIST}", client=self.remote.client(timeout=0.5))
+
+    def test_bambuddy_answering_too_slowly_is_reported(self):
+        before = self.prefill()
+        self.remote.curl_fails(28, "curl: (28) Operation timed out after 30001 milliseconds with 0 bytes received\n")
+
+        self.assert_fails_without_changes(before, f"Bambuddy did not answer GET {LIST} within 30 s")
+
+    def test_a_missing_ssh_program_is_reported(self):
+        before = self.prefill()
+        client = pull_presets.SshBambuddy(HOST, ssh_cmd=[str(self.tmp / "no-such-ssh")])
+
+        self.assert_fails_without_changes(
+            before, f"could not run {self.tmp / 'no-such-ssh'}: No such file or directory", client=client)
+
+    def test_any_other_curl_failure_is_reported_with_its_exit_code(self):
+        before = self.prefill()
+        self.remote.curl_fails(6, "curl: (6) Could not resolve host: localhost\n")
+
+        self.assert_fails_without_changes(
+            before, f"GET {LIST} through printer-vm failed (exit 6): curl: (6) Could not resolve host: localhost")
+
+
+class RemoteCommand(PullTestCase):
+    def test_a_profile_id_with_shell_characters_is_sent_as_one_encoded_url_and_runs_nothing(self):
+        evil = "x'; touch \"$HOME/pwned\"; echo '"
+        self.remote.list_with(filament=[], printer=[], process=[])
+        self.remote.add_preset("printer", evil, "Evil", {"name": "Evil", "type": "printer"})
+        encoded = "x%27%3B%20touch%20%22%24HOME%2Fpwned%22%3B%20echo%20%27"
+
+        code, _, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"http://localhost:8088{LIST}/{encoded}", self.remote.curl_urls())
+        self.assertFalse((self.remote.dir / "home" / "pwned").exists())
+        self.assertEqual(self.read("printer/Evil.json"), {"name": "Evil", "type": "printer"})
+
+
+if __name__ == "__main__":
+    unittest.main()

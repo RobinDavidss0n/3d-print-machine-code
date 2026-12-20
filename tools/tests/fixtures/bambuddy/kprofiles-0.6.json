@@ -1,0 +1,20 @@
+{
+  "profiles": [
+    {
+      "slot_id": 771,
+      "extruder_id": 0,
+      "nozzle_id": "HS00-0.6",
+      "nozzle_diameter": "0.6",
+      "filament_id": "GFG02",
+      "name": "Bambu PETG HF - 0.6 HF nozzle",
+      "k_value": "0.02500",
+      "n_coef": "1.000",
+      "ams_id": 0,
+      "tray_id": -1,
+      "setting_id": "PFUS2e1320f5f0b093",
+      "nozzle_pos": null,
+      "nozzle_sn": null
+    }
+  ],
+  "nozzle_diameter": "0.6"
+}

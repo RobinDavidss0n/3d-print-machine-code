@@ -1,0 +1,53 @@
+{
+  "filament": [
+    {
+      "setting_id": "87b4234c-be20-5a63-b4eb-25a5d651af28",
+      "name": "Generic PETG HF - 0.4 HF nozzle",
+      "type": "filament",
+      "version": "2.1.0.19",
+      "user_id": "redacted-user-id",
+      "updated_time": "1797521075",
+      "is_custom": true
+    },
+    {
+      "setting_id": "e46195b9-fd05-580b-b0ae-2e6956a4eb39",
+      "name": "Generic PETG HF - 0.6 & 0.8 HF nozzle",
+      "type": "filament",
+      "version": "2.1.0.19",
+      "user_id": "redacted-user-id",
+      "updated_time": "1797521075",
+      "is_custom": true
+    }
+  ],
+  "printer": [
+    {
+      "setting_id": "d7d15d1a-2f64-5b2c-b40f-1cc73e448aff",
+      "name": "Bambu Lab P1S - 0.15",
+      "type": "printer",
+      "version": "2.0.0.54",
+      "user_id": "redacted-user-id",
+      "updated_time": "1797521077",
+      "is_custom": true
+    },
+    {
+      "setting_id": "a4d909be-a237-58d5-b2e2-62ee99752edd",
+      "name": "P1S - 0.4 HF",
+      "type": "printer",
+      "version": "2.1.0.19",
+      "user_id": "redacted-user-id",
+      "updated_time": "1797521079",
+      "is_custom": true
+    }
+  ],
+  "process": [
+    {
+      "setting_id": "bc8883e5-ccbf-58de-ae1c-23f42cd20ff2",
+      "name": "main - 0.4 nozzle",
+      "type": "process",
+      "version": "2.1.0.19",
+      "user_id": "redacted-user-id",
+      "updated_time": "1797521072",
+      "is_custom": true
+    }
+  ]
+}
