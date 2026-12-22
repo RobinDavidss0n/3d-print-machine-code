@@ -24,10 +24,16 @@ class NameTakenError(OrcaGuiError):
     """orca-gui already has a file for a preset of that name."""
 
 
+class OrcaGuiRunningError(OrcaGuiError):
+    """orca-gui runs, so no preset file may be written."""
+
+
 class SshOrcaGui:
     """orca-gui's preset files, reached through ssh to its host.
 
-    Whether its container runs is asked with `docker inspect --format`."""
+    What to run goes on ssh's command line and a preset's content on stdin,
+    so no value shows in a process list. Whether its container runs is asked
+    with `docker inspect --format '{{.State.Running}}' orca-gui`."""
 
     def __init__(self, host=DEFAULT_HOST, ssh_cmd=SSH_CMD, timeout=TIMEOUT_SECONDS):
         self.host = host
@@ -36,8 +42,13 @@ class SshOrcaGui:
 
     def create(self, kind, name, setting):
         """Write setting as a new preset file, without an .info file. kind is
-        "printer", "filament" or "process". Raises NameTakenError when the
-        name has a .json or .info file already; that file stays as it is."""
+        "printer", "filament" or "process"; a preset that inherits from none
+        goes into the type's base/ folder, where Orca keeps those.
+
+        One remote command checks that orca-gui is stopped and writes the
+        file, which appears whole or not at all. Raises OrcaGuiRunningError
+        when it runs, and NameTakenError when the name has a .json or .info
+        file already; that file stays as it is."""
 
 
 def main(argv=None, client=None, orca_gui=None, repo=REPO, today=None):
