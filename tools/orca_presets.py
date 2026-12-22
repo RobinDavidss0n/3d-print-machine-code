@@ -12,6 +12,7 @@ pull_presets.py does), the OrcaSlicer window orca-gui on the same ssh host
 import argparse
 import subprocess
 import sys
+import traceback
 from datetime import date
 from pathlib import Path
 
@@ -29,6 +30,8 @@ NOT_COMPARED = frozenset({"type", "from"})
 
 # The field in each type of preset that repeats its name.
 NAME_FIELDS = {"printer": "printer_settings_id", "filament": "filament_settings_id", "process": "print_settings_id"}
+
+MAYBE_WRITTEN = "The copy may have been written all the same: see status."
 
 
 class RepoError(Exception):
@@ -91,19 +94,25 @@ def _presets_in_git(repo):
     for kind in PRESET_TYPES:
         shown = f"presets/current/{kind}"
         try:
-            for file in sorted((repo / shown).iterdir()):
-                if file.suffix != ".json":
-                    continue
-                shown = f"presets/current/{kind}/{file.name}"
-                content = parse_object(file.read_bytes())
-                if content is None:
-                    raise RepoError(f"{shown} is not a JSON object")
-                presets.append(Preset.from_content(kind, preset_name(content, file), content))
+            files = sorted((repo / shown).iterdir())
         except FileNotFoundError:  # no preset of this type
             continue
         except OSError as e:
             raise RepoError(f"could not read {shown}: {e.strerror}") from e
+        for file in files:
+            if file.suffix == ".json":
+                presets.append(_preset_in_git(kind, file, f"{shown}/{file.name}"))
     return presets
+
+
+def _preset_in_git(kind, file, shown):
+    try:
+        content = parse_object(file.read_bytes())
+    except OSError as e:
+        raise RepoError(f"could not read {shown}: {e.strerror}") from e
+    if content is None:
+        raise RepoError(f"{shown} is not a JSON object")
+    return Preset.from_content(kind, preset_name(content, file), content)
 
 
 def _settings_by_place(places, key):
@@ -228,7 +237,8 @@ def main(argv=None, client=None, orca_gui=None, repo=REPO, today=None):
 
     Returns the exit code. status: 0 all agree, 1 a difference, 2 something
     couldn't be read. new-test: 0 written, 1 refused, 2 something couldn't
-    be read or written."""
+    be read or written. An error nobody foresaw is a 2 as well, since
+    Python's own code for one, 1, has a meaning here."""
     parser = argparse.ArgumentParser(prog="orca-presets", description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     commands.add_parser("status", help="show every preset that isn't the same in the account, orca-gui and "
@@ -244,9 +254,11 @@ def main(argv=None, client=None, orca_gui=None, repo=REPO, today=None):
     if args.command == "status":
         try:
             report, differs = status(client, orca_gui, repo)
+            sys.stdout.write(report)
         except (BambuddyError, OrcaGuiError, RepoError, SameNameError) as e:
             return _stopped(2, e, "Nothing was compared.")
-        sys.stdout.write(report)
+        except Exception as e:
+            return _stopped(2, _unforeseen(e), "Nothing was compared.")
         return 1 if differs else 0
 
     try:
@@ -254,11 +266,18 @@ def main(argv=None, client=None, orca_gui=None, repo=REPO, today=None):
     except (RefusedError, OrcaGuiRunningError, NameTakenError) as e:
         return _stopped(1, e, "Nothing was written.")
     except UnclearWriteError as e:
-        return _stopped(2, e, "The copy may have been written all the same: see status.")
+        return _stopped(2, e, MAYBE_WRITTEN)
     except (BambuddyError, OrcaGuiError, RepoError, SameNameError) as e:
         return _stopped(2, e, "Nothing was written.")
+    except Exception as e:
+        return _stopped(2, _unforeseen(e), MAYBE_WRITTEN)
     sys.stdout.write(f"Wrote {kind} {copy!r} to orca-gui. Orca uploads it to the account at its next start.\n")
     return 0
+
+
+def _unforeseen(error):
+    traceback.print_exc()
+    return f"unforeseen error: {type(error).__name__}: {error}"
 
 
 def _stopped(code, error, outcome):

@@ -335,6 +335,30 @@ class StatusWithDifferences(OrcaPresetsTestCase):
             "    orca-gui: {input_filename_base}.gcode\n"
             '    presets/current: ""\n'), ""))
 
+    def test_different_values_that_would_look_the_same_are_shown_with_what_sets_them_apart(self):
+        cases = [  # the account's text, orca-gui's file, how each is shown
+            ("an empty text and a list of one empty text", "", [""],
+             '""', '"" (a list of one empty text)'),
+            ("the same the other way round", '""', [],
+             '"" (a list of one empty text)', '""'),
+            ("a space at the end", "G28", "G28 ", "G28", "G28  (4 characters)"),
+            ("a space at the start", " G28", "G28", " G28 (4 characters)", "G28"),
+            ("only spaces", "  ", "", "   (2 characters)", '""'),
+        ]
+        for label, text, value, account_shown, orca_shown in cases:
+            with self.subTest(label):
+                self.setUp()
+                self.everywhere("printer", PRINTER, {"machine_pause_gcode": text}, {"machine_pause_gcode": value})
+
+                self.assertEqual(self.run_tool("status"), (1, (
+                    f"{HEADLINE} 1 of 1\n"
+                    "\n"
+                    "printer 'P1S - 0.4 HF'\n"
+                    "  machine_pause_gcode\n"
+                    f"    account: {account_shown}\n"
+                    f"    orca-gui: {orca_shown}\n"
+                    f"    presets/current: {account_shown}\n"), ""))
+
     def test_a_list_of_named_choices_is_shown_with_commas_like_the_accounts(self):
         self.everywhere("printer", PRINTER, {"nozzle_type": "brass,brass"}, {"nozzle_type": ["brass", "hardened_steel"]})
 
@@ -742,6 +766,18 @@ class StatusThatCannotRead(OrcaPresetsTestCase):
 
                 self.assert_not_compared("unexpected answer from printer-vm for orca-gui's presets")
 
+    def test_an_unforeseen_error_does_not_pass_for_a_difference(self):
+        class BrokenClient:
+            def get(self, path):
+                raise RuntimeError("nobody foresaw this")
+
+        code, out, err = self.run_tool("status", client=BrokenClient())
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("Traceback "), err)
+        self.assertTrue(err.endswith("\norca-presets: unforeseen error: RuntimeError: nobody foresaw this\n"
+                                     "Nothing was compared.\n"), err)
+
     def test_a_file_or_folder_of_orca_gui_that_may_not_be_read_is_reported(self):
         cases = [
             ("folder of all accounts", self.remote.orca_user, "config/user"),
@@ -775,6 +811,12 @@ class StatusThatCannotRead(OrcaPresetsTestCase):
                     self.assert_not_compared(f"could not read {shown}: Permission denied")
                 finally:
                     path.chmod(mode)
+
+    def test_a_file_in_presets_current_that_vanishes_while_reading_does_not_make_others_missing(self):
+        # What a file removed between listing the folder and reading it looks like
+        (self.current / "filament" / "Gone.json").symlink_to("nowhere")
+
+        self.assert_not_compared("could not read presets/current/filament/Gone.json: No such file or directory")
 
 
 class NewTestCase(OrcaPresetsTestCase):
@@ -1235,6 +1277,15 @@ class NewTestFailures(NewTestCase):
                    "The copy may have been written all the same: see status.\n"))
 
         self.assertEqual(list(self.new_files(before)), [orca_path_in_home("filament", f"TEST 2026-12-22-1 {PLA}")])
+
+    def test_an_unforeseen_error_does_not_pass_for_a_refusal(self):
+        with mock.patch.object(orca_presets.SshOrcaGui, "create", side_effect=RuntimeError("nobody foresaw this")):
+            code, out, err = self.run_tool("new-test", PLA)
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("Traceback "), err)
+        self.assertTrue(err.endswith("\norca-presets: unforeseen error: RuntimeError: nobody foresaw this\n"
+                                     "The copy may have been written all the same: see status.\n"), err)
 
     def test_a_folder_that_may_not_be_written_is_reported(self):
         folder = self.remote.orca_path("filament", PLA).parent

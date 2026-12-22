@@ -86,7 +86,7 @@ test copies. It only reads, and works while `orca-gui` runs.
 |---|---|
 | 0 | Every preset is the same in all three places. Waiting uploads and test copies don't change that |
 | 1 | A preset differs or is missing somewhere |
-| 2 | Something couldn't be read, so nothing was compared |
+| 2 | Something couldn't be read, or the tool itself failed, so nothing was compared |
 
 - Bambuddy keeps its list of the account's presets for up to 5 minutes: a
   preset that was just uploaded can still be called missing in the account,
@@ -108,7 +108,7 @@ then uploads the copy to the account.
 |---|---|
 | 0 | The copy was written |
 | 1 | Refused: `orca-gui` runs, or it has no such preset, or that one can't be copied; the message says which |
-| 2 | Something couldn't be read or written; the message says whether the copy may be there all the same |
+| 2 | Something couldn't be read or written, or the tool itself failed; the message says whether the copy may be there all the same |
 
 It never writes over a file. `<n>` is the first number not used that day,
 because the account doesn't take a new preset under a name that was deleted

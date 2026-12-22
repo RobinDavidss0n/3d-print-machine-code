@@ -73,7 +73,7 @@ def _possible_forms(value, others):
         return [value]
     items = [item if isinstance(item, str) else json.dumps(item) for item in value]
     texts = ";".join(_list_item(item, alone=len(items) == 1) for item in items)
-    if any(NEVER_IN_A_COMMA_LIST.search(item) for item in items):
+    if any(NEVER_IN_A_COMMA_LIST.search(item) for item in items) or items == [""]:  # "" is no items at all
         return [texts]
     commas = ",".join(items)
     if all(NUMBER.fullmatch(item) for item in items) or any("," in other and not re.search('[;"]', other)
@@ -117,6 +117,11 @@ def _shown(text):
         return "not set"
     if LINE_BREAK in text:
         return f"{len(text.split(LINE_BREAK))} lines"
+    # What would look the same as another value gets a note
+    if text == '""':
+        return '"" (a list of one empty text)'
+    if text != text.strip():
+        return f"{text} ({len(text)} characters)"
     return text or '""'
 
 
