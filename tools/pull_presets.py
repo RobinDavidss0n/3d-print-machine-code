@@ -11,11 +11,14 @@ filament and process preset in the Orca account and the pressure-advance
 Files have sorted keys and a 2-space indent, and leave out fields that
 change without a setting changing (ids, timestamps, version stamps) and
 fields that look like secrets, so `git diff` after a pull shows exactly
-the settings that changed. Files of presets that no longer exist are
-removed. Everything is fetched and checked before anything is written:
+the settings that changed. The file of a K-profile that no longer exists is
+removed. For a preset that no longer exists the pull stops, so that an
+account that lost presets can't empty the folder; --allow-removed names one
+that was removed on purpose. Test copies ("TEST <date>-<n> <preset name>")
+are left out. Everything is fetched and checked before anything is written:
 a failed or odd answer leaves the folder as it was.
 
-Usage: tools/pull_presets.py [--out DIR] [--host SSH_HOST]
+Usage: tools/pull_presets.py [--out DIR] [--host SSH_HOST] [--allow-removed NAME]...
 """
 import argparse
 import json
@@ -26,7 +29,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from account_presets import BambuddyError, MalformedAnswerError, SshBambuddy, list_presets, read_preset
-from presets import PRESET_TYPES, settings_of
+from presets import PRESET_TYPES, in_order, is_test_copy, parse_object, preset_name, settings_of
 from ssh_host import DEFAULT_HOST
 
 DEFAULT_OUT = Path(__file__).resolve().parent.parent / "presets" / "current"
@@ -53,12 +56,21 @@ class NameCollisionError(PullError):
         super().__init__(f"{first!r} and {second!r} would both be written to {relpath}; rename one of them")
 
 
+class MissingPresetsError(PullError):
+    def __init__(self, missing):
+        names = ", ".join(f"{kind} {name!r}" for kind, name in missing)
+        super().__init__(f"no longer in the Orca account: {names}; for each one removed on purpose, "
+                         'pass --allow-removed "<name>"')
+
+
 @dataclass
 class Snapshot:
-    """Everything one pull will write: relative path -> file content, and
-    per relative path the secret-looking fields left out."""
+    """Everything one pull will write: relative path -> file content, per
+    relative path the secret-looking fields left out, and the (type, name)
+    of the test copies left out."""
     files: dict = field(default_factory=dict)
     stripped: dict = field(default_factory=dict)
+    test_copies: list = field(default_factory=list)
 
 
 @dataclass
@@ -74,6 +86,9 @@ def pull(client):
     snapshot = Snapshot()
     owners = {}  # lower-cased relative path -> (relative path, name), to catch collisions
     for listed in list_presets(client):
+        if is_test_copy(listed.name):
+            snapshot.test_copies.append((listed.kind, listed.name))
+            continue
         preset = read_preset(client, listed)
         relpath = PurePosixPath(preset.kind, safe_file_name(preset.name))
         _add(snapshot, owners, relpath, preset.name, preset.settings, preset.secret_fields)
@@ -118,6 +133,25 @@ def safe_file_name(name):
     return safe + ".json"
 
 
+def check_none_missing(snapshot, out_dir, allowed):
+    """Raise MissingPresetsError when writing the snapshot would remove the
+    file of a preset that isn't a test copy and whose name isn't in allowed."""
+    missing = []
+    for kind in PRESET_TYPES:
+        for file in _files_to_remove(snapshot, out_dir, kind):
+            name = preset_name(parse_object(file.read_bytes()), file)
+            if not is_test_copy(name) and name not in allowed:
+                missing.append((kind, name))
+    if missing:
+        raise MissingPresetsError(sorted(missing, key=lambda preset: in_order(*preset)))
+
+
+def _files_to_remove(snapshot, out_dir, folder):
+    """The *.json files in a type folder that the snapshot doesn't hold."""
+    return [file for file in sorted((out_dir / folder).rglob("*.json"))
+            if file.relative_to(out_dir).as_posix() not in snapshot.files]
+
+
 def write_snapshot(snapshot, out_dir):
     """Write the snapshot under out_dir and remove the preset files there
     that it no longer holds. Only *.json files in the type folders are
@@ -133,11 +167,9 @@ def write_snapshot(snapshot, out_dir):
         root = out_dir / folder
         if not root.is_dir():
             continue
-        for file in sorted(root.rglob("*.json")):
-            relpath = file.relative_to(out_dir).as_posix()
-            if relpath not in snapshot.files:
-                file.unlink()
-                result.removed.append(relpath)
+        for file in _files_to_remove(snapshot, out_dir, folder):
+            file.unlink()
+            result.removed.append(file.relative_to(out_dir).as_posix())
         for directory in sorted((d for d in [root, *root.rglob("*")] if d.is_dir()), reverse=True):
             if not any(directory.iterdir()):
                 directory.rmdir()
@@ -151,6 +183,7 @@ def _summary(snapshot, result, out_dir):
     lines = [f"Wrote {len(result.written)} files to {out_dir}: {counts['printer']} printer, "
              f"{counts['filament']} filament, {counts['process']} process, {counts[KPROFILE_DIR]} K-profiles"]
     lines += [f"Removed {relpath}" for relpath in result.removed]
+    lines += [f"Left out test copy: {kind} {name!r}" for kind, name in snapshot.test_copies]
     lines += [f"Left out secret-looking fields in {relpath}: {', '.join(fields)}"
               for relpath, fields in sorted(snapshot.stripped.items())]
     return "\n".join(lines) + "\n"
@@ -169,6 +202,7 @@ def main(argv=None, client=None):
     client = client or SshBambuddy(args.host)
     try:
         snapshot = pull(client)
+        check_none_missing(snapshot, args.out, args.allow_removed)
     except (BambuddyError, PullError) as e:
         sys.stderr.write(f"pull-presets: {e}\nNothing was written.\n")
         return 1

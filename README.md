@@ -40,21 +40,32 @@ changed; record each change in `SETTINGS-LOG.md` and commit both.
 ```sh
 tools/pull_presets.py                       # into presets/current/
 tools/pull_presets.py --out presets/backup  # into another folder
+tools/pull_presets.py --allow-removed "PLA Matte - 0.4 HF"
 ```
 
 It needs ssh access to the Bambuddy host (`proxmox-ubuntu`, change with
 `--host`) and Bambuddy's API key in `~/.config/bambuddy/api-key` on that
 host. It only reads (GET requests); the key stays on that host. The
 files leave out ids, timestamps and version stamps, so a pull without
-changes gives no diff, and any field that looks like a secret. Presets
-that no longer exist have their file removed. If anything fails nothing
-is written.
+changes gives no diff, and any field that looks like a secret. If
+anything fails nothing is written. Exit code 0 is a finished pull, 1 a
+stopped one.
+
+When a preset that has a file is no longer in the account, the pull stops
+and names it: an account that lost presets must not empty the record of
+them. For one that was deleted or renamed on purpose, pass its old name
+with `--allow-removed`, once per preset; its file is then removed. The file
+of a K-profile that is gone from the printer is removed without asking.
+
+Test copies (`TEST <date>-<n> <preset name>`) are left out and named in the summary.
 
 Orca stores only what a preset changes from the preset it inherits from,
 so each file holds those changes plus `inherits`; the rest is Bambu's
 stock value.
 
-Tests (Python 3, standard library only):
+## Tests
+
+Python 3, standard library only:
 
 ```sh
 python3 -m unittest discover -s tools

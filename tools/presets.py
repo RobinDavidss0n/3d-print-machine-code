@@ -1,5 +1,6 @@
-"""What a preset is to these tools: its type and name, and which of its
-fields are settings."""
+"""What a preset is to these tools: its type and name, the names of test
+copies, and which of its fields are settings."""
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -13,6 +14,8 @@ VOLATILE_PRESET_FIELDS = frozenset(
 # password, API key); none of them is a print setting.
 SECRET_FIELD = re.compile(
     r"api_?key|password|passwd|secret|token|access_?code|credential|cookie|auth|^print_?host", re.I)
+
+TEST_COPY_NAME = re.compile(r"TEST [0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+ .")
 
 
 @dataclass
@@ -46,3 +49,39 @@ def strip_secrets(content, prefix=""):
         else:
             clean[key] = value
     return clean, sorted(stripped)
+
+
+def parse_object(data):
+    """The JSON object in a preset file's bytes, or None when it holds
+    anything else."""
+    try:
+        content = json.loads(data)
+    except ValueError:  # not JSON, or not UTF-8
+        return None
+    return content if isinstance(content, dict) else None
+
+
+def preset_name(content, file):
+    """The name of the preset in one of the repo's files. The file's own name
+    can differ, since not every character may be in one; it stands in when
+    content (a dict, or None for a broken file) holds no name."""
+    name = content.get("name") if content else None
+    return name if isinstance(name, str) else file.stem
+
+
+def in_order(kind, name):
+    """Sort key: printers, then filaments, then processes, each by name."""
+    return PRESET_TYPES.index(kind), name
+
+
+def is_test_copy(name):
+    return TEST_COPY_NAME.match(name) is not None
+
+
+def test_copy_name(day, number, name):
+    return f"TEST {day.isoformat()}-{number} {name}"
+
+
+def test_copy_numbers(day, text):
+    """The numbers of that day's test copies whose names are in text."""
+    return {int(number) for number in re.findall(rf"TEST {day.isoformat()}-([0-9]+)", text)}
