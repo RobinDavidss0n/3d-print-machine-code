@@ -15,4 +15,4 @@ until its test has been printed.
 
 | Nozzle | Filament | Temperature | Max volumetric speed | Pressure advance | Flow ratio | Retraction | Z offset / first layer | Date | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| 0.4 HF | High Speed Matte PETG (white, AMS slot 1) | 245 | 27 | 0.02 | 0.93 | | | 2026-12-21 | Retraction still to test |
+| 0.4 HF | High Speed Matte PETG (white, AMS slot 1) | 245 | 27 | 0.02 | 0.93 | 0.4 mm, 30 mm/s (stock) | | 2026-12-22 | First layer, strength and stringing still to check on a normal-speed print |
