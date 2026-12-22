@@ -122,5 +122,6 @@ one of them before deleting it, also of a copy that failed.
 Python 3, standard library only:
 
 ```sh
-python3 -m unittest discover -s tools
+tools/tests/run_parallel.py                                # the whole suite, on every core
+python3 -m unittest discover -s tools -k allowed           # some of it by name, one at a time
 ```
