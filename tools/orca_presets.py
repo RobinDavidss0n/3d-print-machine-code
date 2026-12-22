@@ -11,7 +11,7 @@ pull_presets.py does), the OrcaSlicer window orca-gui on the same ssh host
 """
 from pathlib import Path
 
-from pull_presets import DEFAULT_HOST, SSH_CMD, TIMEOUT_SECONDS
+from ssh_host import DEFAULT_HOST, SSH_CMD, TIMEOUT_SECONDS
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -52,7 +52,7 @@ class SshOrcaGui:
 
 
 def main(argv=None, client=None, orca_gui=None, repo=REPO, today=None):
-    """client: pull_presets.SshBambuddy; orca_gui: SshOrcaGui; repo: the
+    """client: account_presets.SshBambuddy; orca_gui: SshOrcaGui; repo: the
     folder holding presets/current/ and the git history; today: a date.
 
     Returns the exit code. status: 0 all agree, 1 a difference, 2 something
