@@ -373,6 +373,27 @@ class RemovedPresets(PullTestCase):
         self.assertEqual(set(tree(self.out)), RECORDED_FILES)
 
 
+    def test_a_file_without_a_readable_name_is_named_and_allowed_by_its_file_name(self):
+        for label, content in [("cut off", '{"name": "PLA"'), ("no name", '{"type": "filament"}'),
+                               ("a name that is not text", '{"name": 5}'), ("not UTF-8", b'{"name": "\xb0"}')]:
+            with self.subTest(label):
+                self.setUp()
+                self.run_pull()
+                file = self.out / "filament" / "Old preset.json"
+                file.write_bytes(content if isinstance(content, bytes) else content.encode())
+                before = tree(self.out)
+
+                code, _, err = self.run_pull()
+                self.assertEqual((code, err), (1, "pull-presets: no longer in the Orca account: filament 'Old preset'; "
+                                                  "for each one removed on purpose, pass --allow-removed \"<name>\"\n"
+                                                  "Nothing was written.\n"))
+                self.assertEqual(tree(self.out), before)
+
+                code, _, err = self.run_pull("--allow-removed", "Old preset")
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+
+
 class TestCopies(PullTestCase):
     """Test copies are named "TEST <date>-<n> <preset name>"."""
 

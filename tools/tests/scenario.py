@@ -122,6 +122,16 @@ class Scenario:
     def connection_drops_halfway_through_stdin(self):
         self.config["ssh"] = {"cut_stdin": True}
 
+    def answer_to_the_second_orca_gui_command_is_lost(self):
+        """It is carried out, but the connection drops before its answer."""
+        self.config["ssh"] = {"lose_answer": True, "only": "orca-gui", "skip": 1}
+
+    def host_python_is(self, script):
+        """Every python3 command on the host runs this sh script instead."""
+        python = self.dir / "bin" / "python3"
+        python.write_text(f"#!/bin/sh\n{script}\n")
+        python.chmod(0o755)
+
     def writes_are_cut_off_at(self, size):
         self.config["ssh"] = {"file_limit": size}
 

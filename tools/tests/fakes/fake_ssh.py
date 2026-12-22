@@ -9,8 +9,10 @@ remote script runs against a test API key, made-up Orca files and the fake
 curl and docker next to this file. scenario.json can make ssh itself fail
 ("ssh": {"exit", "stderr"}) or hang ("ssh": {"sleep"}), with "only" just
 for remote commands that hold that text. "cut_stdin" passes only the first
-half of stdin on and then loses the connection; "file_limit" is the size in
-bytes at which a file being written is cut off, as on a full disk. After a
+half of stdin on and then loses the connection; "lose_answer" runs the
+command and then loses the connection, from the command after the first
+"skip" ones on; "file_limit" is the size in bytes at which a file being
+written is cut off, as on a full disk. After a
 command for orca-gui, "docker": {"then"} becomes the container's state, as
 when somebody starts it in between two commands. Every call's arguments are
 appended to ssh-calls.jsonl and what the remote command printed to
@@ -30,9 +32,11 @@ remote = args[-1]
 with open(os.path.join(scenario, "scenario.json")) as f:
     config = json.load(f)
 behaviour = config.get("ssh", {})
-with open(os.path.join(scenario, "ssh-calls.jsonl"), "a") as f:
+with open(os.path.join(scenario, "ssh-calls.jsonl"), "a+") as f:
     f.write(json.dumps(args) + "\n")
-if behaviour.get("only", "") not in remote:
+    f.seek(0)
+    alike = [call for call in map(json.loads, f) if behaviour.get("only", "") in call[-1]]
+if behaviour.get("only", "") not in remote or len(alike) <= behaviour.get("skip", 0):
     behaviour = {}
 
 if behaviour.get("sleep"):
@@ -62,7 +66,7 @@ if "orca-gui" in remote and "then" in config.get("docker", {}):
     config["docker"] = {"state": config["docker"]["then"]}
     with open(os.path.join(scenario, "scenario.json"), "w") as f:
         json.dump(config, f)
-if behaviour.get("cut_stdin"):  # what the command still said is lost too
+if behaviour.get("cut_stdin") or behaviour.get("lose_answer"):  # what the command still said is lost too
     sys.stderr.write("Connection to printer-vm closed by remote host.\n")
     sys.exit(255)
 with open(os.path.join(scenario, "ssh-output.jsonl"), "a") as f:
