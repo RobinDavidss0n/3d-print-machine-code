@@ -286,6 +286,9 @@ def main(argv=None, client=None):
                         help=f"folder to write the presets to (default: {DEFAULT_OUT})")
     parser.add_argument("--host", default=DEFAULT_HOST,
                         help=f"ssh host that runs Bambuddy (default: {DEFAULT_HOST})")
+    parser.add_argument("--allow-removed", action="append", default=[], metavar="NAME",
+                        help="a preset that was removed from the account on purpose, so its file may go "
+                             "(give it once per preset)")
     args = parser.parse_args(argv)
     client = client or SshBambuddy(args.host)
     try:
