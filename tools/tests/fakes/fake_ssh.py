@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Stand-in for ssh in the pull-presets tests.
+"""Stand-in for ssh in the tools' tests.
 
 Called as: fake_ssh.py <scenario dir> [ssh options...] <host> <remote command>
 
 Instead of logging in somewhere it runs the remote command locally under
 sh, with HOME and PATH pointing into the scenario folder, so the real
-remote script runs against a test API key and the fake curl next to this
-file. scenario.json can make ssh itself fail ("ssh": {"exit", "stderr"})
-or hang ("ssh": {"sleep"}). Every call's arguments are appended to
-ssh-calls.jsonl so tests can check what left this machine.
+remote script runs against a test API key, made-up Orca files and the fake
+curl and docker next to this file. scenario.json can make ssh itself fail
+("ssh": {"exit", "stderr"}) or hang ("ssh": {"sleep"}), with "only" just
+for remote commands that hold that text. Every call's arguments are
+appended to ssh-calls.jsonl and what the remote command printed to
+ssh-output.jsonl, so tests can check what left each machine.
 """
 import json
 import os
@@ -24,6 +26,8 @@ with open(os.path.join(scenario, "scenario.json")) as f:
     behaviour = json.load(f).get("ssh", {})
 with open(os.path.join(scenario, "ssh-calls.jsonl"), "a") as f:
     f.write(json.dumps(args) + "\n")
+if behaviour.get("only", "") not in remote:
+    behaviour = {}
 
 if behaviour.get("sleep"):
     time.sleep(behaviour["sleep"])
@@ -36,4 +40,9 @@ env = {
     "PATH": os.path.join(scenario, "bin") + ":/usr/bin:/bin",
     "SCENARIO": scenario,
 }
-sys.exit(subprocess.run(["sh", "-c", remote], env=env).returncode)
+result = subprocess.run(["sh", "-c", remote], env=env, stdout=subprocess.PIPE)
+with open(os.path.join(scenario, "ssh-output.jsonl"), "a") as f:
+    f.write(json.dumps(result.stdout.decode("utf-8", "replace")) + "\n")
+sys.stdout.buffer.write(result.stdout)
+sys.stdout.flush()
+sys.exit(result.returncode)
