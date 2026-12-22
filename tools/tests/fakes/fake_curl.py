@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand-in for curl on the Bambuddy host in the pull-presets tests.
+"""Stand-in for curl on the Bambuddy host in the tools' tests.
 
 Answers like Bambuddy's API behind `curl -sS --fail-with-body`: the body
 on stdout, and for an HTTP error also curl's message on stderr and exit

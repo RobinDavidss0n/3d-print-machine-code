@@ -1,49 +1,17 @@
 """Spec of the pull-presets command.
 
-The command runs against a fake ssh that executes the real remote script
-locally, with a fake curl answering from Bambuddy answers recorded on
-2026-12-20 (tests/fixtures/bambuddy, trimmed, account id replaced).
+The command runs against the ssh host described in scenario.py.
 """
 import io
 import json
 import shutil
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from urllib.parse import quote
 
 import pull_presets
-
-HERE = Path(__file__).resolve().parent
-FIXTURES = HERE / "fixtures" / "bambuddy"
-FAKE_SSH = HERE / "fakes" / "fake_ssh.py"
-FAKE_CURL = HERE / "fakes" / "fake_curl.py"
-
-HOST = "printer-vm"
-TEST_KEY = "test-api-key-5f3a9c"
-LIST = "/api/v1/orca-cloud/profiles"
-PRINTER_04_ID = "a4d909be-a237-58d5-b2e2-62ee99752edd"
-FILAMENT_06_ID = "e46195b9-fd05-580b-b0ae-2e6956a4eb39"
-
-
-def kprofiles_path(size):
-    return f"/api/v1/printers/1/kprofiles/?nozzle_diameter={size}"
-
-
-RECORDED_ROUTES = {
-    LIST: {"file": "profiles-list.json"},
-    f"{LIST}/{PRINTER_04_ID}": {"file": "profile-printer-a4d909be.json"},
-    f"{LIST}/d7d15d1a-2f64-5b2c-b40f-1cc73e448aff": {"file": "profile-printer-d7d15d1a.json"},
-    f"{LIST}/87b4234c-be20-5a63-b4eb-25a5d651af28": {"file": "profile-filament-87b4234c.json"},
-    f"{LIST}/{FILAMENT_06_ID}": {"file": "profile-filament-e46195b9.json"},
-    f"{LIST}/bc8883e5-ccbf-58de-ae1c-23f42cd20ff2": {"file": "profile-process-bc8883e5.json"},
-    kprofiles_path("0.2"): {"file": "kprofiles-0.2.json"},
-    kprofiles_path("0.4"): {"file": "kprofiles-0.4.json"},
-    kprofiles_path("0.6"): {"file": "kprofiles-0.6.json"},
-    kprofiles_path("0.8"): {"file": "kprofiles-0.8.json"},
-}
+from tests.scenario import FILAMENT_06_ID, HOST, LIST, PRINTER_04_ID, TEST_KEY, Scenario, fixture, kprofiles_path, tree
 
 RECORDED_FILES = {
     "printer/P1S - 0.4 HF.json",
@@ -58,84 +26,6 @@ RECORDED_FILES = {
 }
 
 
-def fixture(name):
-    return json.loads((FIXTURES / name).read_text())
-
-
-class Scenario:
-    """The Bambuddy host as the fakes see it: its API key, its answers,
-    and ways for ssh or curl to fail."""
-
-    def __init__(self, root):
-        self.dir = root / "remote"
-        key_dir = self.dir / "home" / ".config" / "bambuddy"
-        key_dir.mkdir(parents=True)
-        (key_dir / "api-key").write_text(TEST_KEY + "\n")
-        (self.dir / "bin").mkdir()
-        (self.dir / "bin" / "curl").symlink_to(FAKE_CURL)
-        self.config = {"routes": dict(RECORDED_ROUTES)}
-        self.listing = fixture("profiles-list.json")
-        self.ssh_cmd = [sys.executable, str(FAKE_SSH), str(self.dir)]
-
-    def answer(self, path, body, status=200):
-        """Bambuddy answers GET path with body (a str as is, else as JSON).
-        For the profile list this replaces the list built by list_with and
-        add_preset."""
-        text = body if isinstance(body, str) else json.dumps(body)
-        self.config["routes"][path] = {"body": text, "status": status}
-
-    def answer_with_file(self, path, name, status=200):
-        self.config["routes"][path] = {"file": name, "status": status}
-
-    def list_with(self, **types):
-        """The profile list with the given types replaced."""
-        self.listing.update(types)
-        self.config["routes"].pop(LIST, None)
-
-    def add_preset(self, kind, setting_id, name, setting):
-        """A preset in the profile list, with its detail answer."""
-        self.listing[kind].append({"setting_id": setting_id, "name": name, "type": kind,
-                                   "version": "2.1.0.19", "user_id": "redacted-user-id",
-                                   "updated_time": "1797521075", "is_custom": True})
-        self.config["routes"].pop(LIST, None)
-        self.answer(f"{LIST}/{quote(setting_id, safe='')}", {
-            "setting_id": setting_id, "name": name, "type": kind, "version": "2.1.0.19",
-            "base_id": setting.get("inherits"), "update_time": "1797521075", "setting": setting})
-
-    def ssh_fails(self, exit_code, stderr):
-        self.config["ssh"] = {"exit": exit_code, "stderr": stderr}
-
-    def ssh_hangs(self, seconds):
-        self.config["ssh"] = {"sleep": seconds}
-
-    def curl_fails(self, exit_code, stderr):
-        self.config["curl"] = {"exit": exit_code, "stderr": stderr}
-
-    def remove_api_key(self):
-        (self.dir / "home" / ".config" / "bambuddy" / "api-key").unlink()
-
-    def client(self, timeout=30):
-        routes = self.config["routes"]
-        if LIST not in routes:
-            routes[LIST] = {"body": json.dumps(self.listing), "status": 200}
-        (self.dir / "scenario.json").write_text(json.dumps(self.config))
-        return pull_presets.SshBambuddy(HOST, ssh_cmd=self.ssh_cmd, timeout=timeout)
-
-    def ssh_calls(self):
-        path = self.dir / "ssh-calls.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-    def curl_urls(self):
-        path = self.dir / "curl-calls.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-
-def tree(folder):
-    """Every file under folder, relative path -> bytes."""
-    return {p.relative_to(folder).as_posix(): p.read_bytes()
-            for p in sorted(folder.rglob("*")) if p.is_file()}
-
-
 class PullTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -143,10 +33,10 @@ class PullTestCase(unittest.TestCase):
         self.out = self.tmp / "presets"
         self.remote = Scenario(self.tmp)
 
-    def run_pull(self, client=None, out=None):
+    def run_pull(self, *options, client=None, out=None):
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
-            code = pull_presets.main(["--out", str(out or self.out)],
+            code = pull_presets.main(["--out", str(out or self.out), *options],
                                      client=client or self.remote.client())
         return code, stdout.getvalue(), stderr.getvalue()
 
@@ -154,8 +44,8 @@ class PullTestCase(unittest.TestCase):
         return json.loads((self.out / relpath).read_text())
 
     def prefill(self):
-        """A previous good pull plus a stale preset file that a successful
-        pull would remove; returns the folder's contents."""
+        """A previous good pull plus a preset file the account doesn't hold;
+        returns the folder's contents."""
         code, _, err = self.run_pull()
         self.assertEqual((code, err), (0, ""))
         (self.out / "filament" / "Old preset.json").write_text('{"name": "Old preset"}\n')
@@ -362,19 +252,209 @@ class SecretFields(PullTestCase):
             self.assertNotIn(TEST_KEY.encode(), content)
 
 
-class StaleFiles(PullTestCase):
-    def test_a_preset_deleted_from_orca_has_its_file_removed_and_the_rest_stay(self):
+class RemovedPresets(PullTestCase):
+    def remove_from_account(self, *setting_ids):
+        self.remote.list_with(**{kind: [p for p in fixture("profiles-list.json")[kind]
+                                        if p["setting_id"] not in setting_ids]
+                                 for kind in ("printer", "filament", "process")})
+
+    def test_a_preset_gone_from_the_account_stops_the_pull_and_nothing_changes(self):
         self.run_pull()
-        self.remote.list_with(filament=[p for p in fixture("profiles-list.json")["filament"]
-                                        if p["setting_id"] != FILAMENT_06_ID])
+        before = tree(self.out)
+        self.remove_from_account(FILAMENT_06_ID)
+        self.remote.add_preset("printer", "88888888-0000-0000-0000-000000000008", "P1S new",
+                               {"name": "P1S new", "type": "printer", "z_hop": "0.4,0.4"})
 
-        code, out, _ = self.run_pull()
+        code, out, err = self.run_pull()
 
-        self.assertEqual(code, 0)
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "pull-presets: no longer in the Orca account: "
+                              "filament 'Generic PETG HF - 0.6 & 0.8 HF nozzle'; for each one removed on purpose, "
+                              "pass --allow-removed \"<name>\"\nNothing was written.\n")
+        self.assertEqual(tree(self.out), before)
+
+    def test_an_account_that_answers_with_no_presets_at_all_stops_the_pull(self):
+        self.run_pull()
+        before = tree(self.out)
+        self.remote.list_with(printer=[], filament=[], process=[])
+
+        code, out, err = self.run_pull()
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "pull-presets: no longer in the Orca account: "
+                              "printer 'Bambu Lab P1S - 0.15', printer 'P1S - 0.4 HF', "
+                              "filament 'Generic PETG HF - 0.4 HF nozzle', "
+                              "filament 'Generic PETG HF - 0.6 & 0.8 HF nozzle', process 'main - 0.4 nozzle'; "
+                              "for each one removed on purpose, "
+                              "pass --allow-removed \"<name>\"\nNothing was written.\n")
+        self.assertEqual(tree(self.out), before)
+
+    def test_a_removed_preset_that_is_allowed_by_name_has_its_file_removed_and_the_rest_stay(self):
+        self.run_pull()
+        self.remove_from_account(FILAMENT_06_ID)
+
+        code, out, err = self.run_pull("--allow-removed", "Generic PETG HF - 0.6 & 0.8 HF nozzle")
+
+        self.assertEqual((code, err), (0, ""))
         self.assertEqual(set(tree(self.out)),
                          RECORDED_FILES - {"filament/Generic PETG HF - 0.6 & 0.8 HF nozzle.json"})
         self.assertIn("Removed filament/Generic PETG HF - 0.6 & 0.8 HF nozzle.json\n", out)
 
+    def test_allowing_one_removed_preset_still_stops_on_another_and_names_only_that_one(self):
+        self.run_pull()
+        before = tree(self.out)
+        self.remove_from_account(FILAMENT_06_ID, PRINTER_04_ID)
+
+        code, out, err = self.run_pull("--allow-removed", "Generic PETG HF - 0.6 & 0.8 HF nozzle")
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "pull-presets: no longer in the Orca account: printer 'P1S - 0.4 HF'; "
+                              "for each one removed on purpose, "
+                              "pass --allow-removed \"<name>\"\nNothing was written.\n")
+        self.assertEqual(tree(self.out), before)
+
+    def test_several_removed_presets_can_be_allowed_at_once(self):
+        self.run_pull()
+        self.remove_from_account(FILAMENT_06_ID, PRINTER_04_ID)
+
+        code, out, err = self.run_pull("--allow-removed", "Generic PETG HF - 0.6 & 0.8 HF nozzle",
+                                       "--allow-removed", "P1S - 0.4 HF")
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES - {
+            "filament/Generic PETG HF - 0.6 & 0.8 HF nozzle.json", "printer/P1S - 0.4 HF.json"})
+        self.assertIn("Removed printer/P1S - 0.4 HF.json\n"
+                      "Removed filament/Generic PETG HF - 0.6 & 0.8 HF nozzle.json\n", out)
+
+    def test_allowing_a_name_that_is_not_missing_changes_nothing(self):
+        self.run_pull()
+        before = tree(self.out)
+        options = ["--allow-removed", "P1S - 0.4 HF", "--allow-removed", "Never existed"]
+
+        code, _, err = self.run_pull(*options)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(tree(self.out), before)
+
+        self.remove_from_account(FILAMENT_06_ID)
+        code, _, err = self.run_pull(*options)
+        self.assertEqual(code, 1)
+        self.assertIn("no longer in the Orca account: filament 'Generic PETG HF - 0.6 & 0.8 HF nozzle';", err)
+        self.assertEqual(tree(self.out), before)
+
+    def test_allowing_a_name_that_two_types_share_covers_both(self):
+        self.remote.add_preset("filament", "44444444-0000-0000-0000-000000000005", "Fine",
+                               {"name": "Fine", "type": "filament"})
+        self.remote.add_preset("process", "44444444-0000-0000-0000-000000000006", "Fine",
+                               {"name": "Fine", "type": "print"})
+        self.run_pull()
+        self.remove_from_account("44444444-0000-0000-0000-000000000005", "44444444-0000-0000-0000-000000000006")
+
+        code, _, err = self.run_pull()
+        self.assertEqual(code, 1)
+        self.assertIn("no longer in the Orca account: filament 'Fine', process 'Fine';", err)
+
+        code, _, err = self.run_pull("--allow-removed", "Fine")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+
+    def test_a_removed_preset_is_named_and_allowed_by_its_own_name_when_its_file_name_differs(self):
+        self.remote.add_preset("filament", "44444444-0000-0000-0000-000000000004", "PETG 0.4/0.6",
+                               {"name": "PETG 0.4/0.6", "type": "filament"})
+        self.run_pull()
+        self.assertTrue((self.out / "filament" / "PETG 0.4_0.6.json").exists())
+        self.remote.list_with(filament=fixture("profiles-list.json")["filament"])
+
+        code, _, err = self.run_pull()
+        self.assertEqual(code, 1)
+        self.assertIn("no longer in the Orca account: filament 'PETG 0.4/0.6';", err)
+
+        code, _, err = self.run_pull("--allow-removed", "PETG 0.4/0.6")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+
+
+    def test_a_file_without_a_readable_name_is_named_and_allowed_by_its_file_name(self):
+        for label, content in [("cut off", '{"name": "PLA"'), ("no name", '{"type": "filament"}'),
+                               ("a name that is not text", '{"name": 5}'), ("not UTF-8", b'{"name": "\xb0"}')]:
+            with self.subTest(label):
+                self.setUp()
+                self.run_pull()
+                file = self.out / "filament" / "Old preset.json"
+                file.write_bytes(content if isinstance(content, bytes) else content.encode())
+                before = tree(self.out)
+
+                code, _, err = self.run_pull()
+                self.assertEqual((code, err), (1, "pull-presets: no longer in the Orca account: filament 'Old preset'; "
+                                                  "for each one removed on purpose, pass --allow-removed \"<name>\"\n"
+                                                  "Nothing was written.\n"))
+                self.assertEqual(tree(self.out), before)
+
+                code, _, err = self.run_pull("--allow-removed", "Old preset")
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+
+
+class TestCopies(PullTestCase):
+    """Test copies are named "TEST <date>-<n> <preset name>"."""
+
+    def test_test_copies_are_left_out_of_the_files_and_named_in_the_summary(self):
+        self.remote.add_preset("filament", "10000000-0000-0000-0000-000000000001",
+                               "TEST 2026-12-22-12 Generic PETG HF - 0.4 HF nozzle",
+                               {"name": "TEST 2026-12-22-12 Generic PETG HF - 0.4 HF nozzle", "type": "filament"})
+        self.remote.add_preset("printer", "10000000-0000-0000-0000-000000000002", "TEST 2026-12-23-1 P1S - 0.4 HF",
+                               {"name": "TEST 2026-12-23-1 P1S - 0.4 HF", "type": "printer"})
+
+        code, out, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+        self.assertEqual(out, f"Wrote 9 files to {self.out}: 2 printer, 2 filament, 1 process, 4 K-profiles\n"
+                              "Left out test copy: printer 'TEST 2026-12-23-1 P1S - 0.4 HF'\n"
+                              "Left out test copy: filament 'TEST 2026-12-22-12 Generic PETG HF - 0.4 HF nozzle'\n")
+
+    def test_a_removed_test_copy_does_not_stop_the_pull(self):
+        self.remote.add_preset("printer", "10000000-0000-0000-0000-000000000002", "TEST 2026-12-23-1 P1S - 0.4 HF",
+                               {"name": "TEST 2026-12-23-1 P1S - 0.4 HF", "type": "printer"})
+        self.run_pull()
+        self.remote.list_with(printer=fixture("profiles-list.json")["printer"])
+
+        code, out, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"Wrote 9 files to {self.out}: 2 printer, 2 filament, 1 process, 4 K-profiles\n")
+
+    def test_a_test_copys_file_from_before_is_removed_and_named_without_allowing_it(self):
+        self.run_pull()
+        for name in ("TEST 2026-12-22-1 Generic PETG HF - 0.4 HF nozzle", "TEST 2026-12-22-2 PLA"):
+            (self.out / "filament" / f"{name}.json").write_text(json.dumps({"name": name, "type": "filament"}))
+        self.remote.add_preset("filament", "10000000-0000-0000-0000-000000000003", "TEST 2026-12-22-2 PLA",
+                               {"name": "TEST 2026-12-22-2 PLA", "type": "filament"})
+
+        code, out, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+        self.assertEqual(out, f"Wrote 9 files to {self.out}: 2 printer, 2 filament, 1 process, 4 K-profiles\n"
+                              "Removed filament/TEST 2026-12-22-1 Generic PETG HF - 0.4 HF nozzle.json\n"
+                              "Removed filament/TEST 2026-12-22-2 PLA.json\n"
+                              "Left out test copy: filament 'TEST 2026-12-22-2 PLA'\n")
+
+    def test_a_real_preset_with_a_name_that_only_resembles_a_test_copy_is_written(self):
+        names = ["TEST PLA", "Test 2026-12-22-1 PLA", "TEST 2026-12-22 PLA", "TESTING 2026-12-22-1 PLA",
+                 "My TEST 2026-12-22-1 PLA"]
+        self.remote.list_with(filament=[], printer=[], process=[])
+        for i, name in enumerate(names):
+            self.remote.add_preset("filament", f"20000000-0000-0000-0000-00000000000{i}", name,
+                                   {"name": name, "type": "filament"})
+
+        code, out, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual({p.stem for p in (self.out / "filament").iterdir()}, set(names))
+        self.assertNotIn("Left out test copy", out)
+
+
+class StaleFiles(PullTestCase):
     def test_a_k_profile_gone_from_the_printer_has_its_file_and_empty_folder_removed(self):
         self.run_pull()
         self.remote.answer(kprofiles_path("0.8"), {"profiles": [], "nozzle_diameter": "0.8"})
@@ -393,7 +473,8 @@ class StaleFiles(PullTestCase):
         (self.out / "elsewhere" / "other.json").write_text("{}")
         self.remote.list_with(filament=[])
 
-        self.run_pull()
+        self.run_pull("--allow-removed", "Generic PETG HF - 0.4 HF nozzle",
+                      "--allow-removed", "Generic PETG HF - 0.6 & 0.8 HF nozzle")
 
         self.assertEqual((self.out / "filament" / "notes.txt").read_text(), "keep me")
         self.assertEqual((self.out / "README.md").read_text(), "keep me too")
