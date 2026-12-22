@@ -57,11 +57,65 @@ them. For one that was deleted or renamed on purpose, pass its old name
 with `--allow-removed`, once per preset; its file is then removed. The file
 of a K-profile that is gone from the printer is removed without asking.
 
-Test copies (`TEST <date>-<n> <preset name>`) are left out and named in the summary.
+Test copies (below) are left out and named in the summary.
 
 Orca stores only what a preset changes from the preset it inherits from,
 so each file holds those changes plus `inherits`; the rest is Bambu's
 stock value.
+
+## orca-presets
+
+`tools/orca_presets.py` works on the three places that hold the presets:
+the Orca account (read through Bambuddy, as above), `orca-gui` (the
+OrcaSlicer window on the home server, in
+`~/orca-gui/config/user/<account id>/` there) and `presets/current/`. It
+needs the same ssh access.
+
+```sh
+tools/orca_presets.py status
+tools/orca_presets.py new-test "PLA Matte - 0.4 HF"
+```
+
+### status
+
+Names every preset that is missing in a place or has another value there,
+with the value in each place, what `orca-gui` still has to upload, and the
+test copies. It only reads, and works while `orca-gui` runs.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Every preset is the same in all three places. Waiting uploads and test copies don't change that |
+| 1 | A preset differs or is missing somewhere |
+| 2 | Something couldn't be read, so nothing was compared |
+
+- Bambuddy keeps its list of the account's presets for up to 5 minutes: a
+  preset that was just uploaded can still be called missing in the account,
+  and a deleted one still be found there. Run it again later.
+- An upload the account refused is not listed as waiting, since Orca doesn't
+  write that down; the values that differ still show it.
+- Fields that look like secrets are named but not compared, and their
+  values never shown.
+
+### new-test
+
+Copies a preset of `orca-gui` to a new one there, so a value can be tried
+without touching the real preset. The copy is called
+`TEST <date>-<n> <preset name>`, e.g. `TEST 2026-12-22-1 PLA Matte - 0.4 HF`.
+`orca-gui` must be stopped: Orca reads new files only when it starts, and
+then uploads the copy to the account.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The copy was written |
+| 1 | Refused: `orca-gui` runs, or it has no such preset, or that one can't be copied; the message says which |
+| 2 | Something couldn't be read or written; the message says whether the copy may be there all the same |
+
+It never writes over a file. `<n>` is the first number not used that day,
+because the account doesn't take a new preset under a name that was deleted
+from it. While a copy exists its number is known from the account and
+`orca-gui`; after that only from its name in a commit (message or change, on
+any branch) or in `SETTINGS-LOG.md`. So write the full name of every copy in
+one of them before deleting it, also of a copy that failed.
 
 ## Tests
 

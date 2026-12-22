@@ -9,46 +9,217 @@ The three places are the Orca account (read through Bambuddy, as
 pull_presets.py does), the OrcaSlicer window orca-gui on the same ssh host
 (~/orca-gui/config/user/<account id>/) and presets/current/ in this repo.
 """
+import argparse
+import subprocess
+import sys
+from datetime import date
 from pathlib import Path
 
-from ssh_host import DEFAULT_HOST, SSH_CMD, TIMEOUT_SECONDS
+from account_presets import BambuddyError, SshBambuddy, list_presets, read_preset
+from compare import ACCOUNT, GIT, IN_A_SENTENCE, ORCA_GUI, PLACES, difference_lines, differences
+from orca_gui import NameTakenError, OrcaGuiError, OrcaGuiRunningError, SshOrcaGui, UnclearWriteError
+from presets import (PRESET_TYPES, Preset, in_order, is_test_copy, parse_object, preset_name, test_copy_name,
+                     test_copy_numbers)
 
 REPO = Path(__file__).resolve().parent.parent
 
+# No settings, and never in every place: the account and git name each
+# preset's type, and Orca's files say whether it is the user's own.
+NOT_COMPARED = frozenset({"type", "from"})
 
-class OrcaGuiError(Exception):
-    """orca-gui's presets couldn't be read or written; the message says why."""
-
-
-class NameTakenError(OrcaGuiError):
-    """orca-gui already has a file for a preset of that name."""
-
-
-class OrcaGuiRunningError(OrcaGuiError):
-    """orca-gui runs, so no preset file may be written."""
+# The field in each type of preset that repeats its name.
+NAME_FIELDS = {"printer": "printer_settings_id", "filament": "filament_settings_id", "process": "print_settings_id"}
 
 
-class SshOrcaGui:
-    """orca-gui's preset files, reached through ssh to its host.
+class RepoError(Exception):
+    """The repo's presets or history couldn't be read; the message says why."""
 
-    What to run goes on ssh's command line and a preset's content on stdin,
-    so no value shows in a process list. Whether its container runs is asked
-    with `docker inspect --format '{{.State.Running}}' orca-gui`."""
 
-    def __init__(self, host=DEFAULT_HOST, ssh_cmd=SSH_CMD, timeout=TIMEOUT_SECONDS):
-        self.host = host
-        self.ssh_cmd = list(ssh_cmd)
-        self.timeout = timeout
+class SameNameError(Exception):
+    def __init__(self, kind, name, place):
+        super().__init__(f"{IN_A_SENTENCE[place]} has two {kind} presets called {name!r}; remove one of them")
 
-    def create(self, kind, name, setting):
-        """Write setting as a new preset file, without an .info file. kind is
-        "printer", "filament" or "process"; a preset that inherits from none
-        goes into the type's base/ folder, where Orca keeps those.
 
-        One remote command checks that orca-gui is stopped and writes the
-        file, which appears whole or not at all. Raises OrcaGuiRunningError
-        when it runs, and NameTakenError when the name has a .json or .info
-        file already; that file stays as it is."""
+class RefusedError(Exception):
+    """No test copy can be made of that preset; the message says why."""
+
+
+def status(client, orca_gui, repo):
+    """The report on every preset, and whether one differs between places."""
+    orca_presets = orca_gui.read()
+    places = {
+        ACCOUNT: _by_name(ACCOUNT, [read_preset(client, listed) for listed in list_presets(client)]),
+        ORCA_GUI: _by_name(ORCA_GUI, [Preset.from_content(p.kind, p.name, p.content)
+                                      for p in orca_presets if p.content is not None]),
+        GIT: _by_name(GIT, _presets_in_git(repo)),
+    }
+    waiting = {}
+    for preset in orca_presets:
+        if preset.waiting:
+            waiting.setdefault((preset.kind, preset.name), []).append(preset.waiting)
+
+    every = sorted(set().union(*places.values(), waiting), key=lambda key: in_order(*key))
+    real = [key for key in every if not is_test_copy(key[1])]
+    copies = [key for key in every if is_test_copy(key[1])]
+    compared = [key for key in real if any(key in place for place in places.values())]
+    reports = {key: _preset_lines(places, key) for key in compared}
+    differing = [key for key in compared if reports[key]]
+
+    lines = [f"Presets that differ between the account, orca-gui and presets/current: "
+             f"{len(differing) or 'none'} of {len(compared)}"]
+    for key in differing:
+        lines += ["", _label(key), *_indented(reports[key])]
+    lines += _section("Waiting for upload in orca-gui:",
+                      [f"{_label(key)}: {', '.join(waiting[key])}" for key in real if key in waiting])
+    lines += _section("Test copies:", [line for key in copies for line in _copy_lines(places, key, waiting)])
+    lines += _section("Not compared, since they look like secrets:", _secret_lines(places, every))
+    return "\n".join(lines) + "\n", bool(differing)
+
+
+def _by_name(place, presets):
+    by_name = {}
+    for preset in presets:
+        key = preset.kind, preset.name
+        if key in by_name:
+            raise SameNameError(preset.kind, preset.name, place)
+        by_name[key] = preset
+    return by_name
+
+
+def _presets_in_git(repo):
+    presets = []
+    for kind in PRESET_TYPES:
+        shown = f"presets/current/{kind}"
+        try:
+            for file in sorted((repo / shown).iterdir()):
+                if file.suffix != ".json":
+                    continue
+                shown = f"presets/current/{kind}/{file.name}"
+                content = parse_object(file.read_bytes())
+                if content is None:
+                    raise RepoError(f"{shown} is not a JSON object")
+                presets.append(Preset.from_content(kind, preset_name(content, file), content))
+        except FileNotFoundError:  # no preset of this type
+            continue
+        except OSError as e:
+            raise RepoError(f"could not read {shown}: {e.strerror}") from e
+    return presets
+
+
+def _settings_by_place(places, key):
+    return {place: {field: value for field, value in places[place][key].settings.items()
+                    if field not in NOT_COMPARED}
+            for place in PLACES if key in places[place]}
+
+
+def _preset_lines(places, key):
+    """What differs for a real preset; nothing when it is the same everywhere."""
+    lines = [f"missing in {IN_A_SENTENCE[place]}" for place in PLACES if key not in places[place]]
+    for difference in differences(_settings_by_place(places, key)):
+        lines += difference_lines(difference)
+    return lines
+
+
+def _copy_lines(places, key, waiting):
+    """A test copy is on its way in or out, so where it is missing is no
+    difference; a value that differs is shown, since it is what is tested."""
+    settings = _settings_by_place(places, key)
+    parts = [", ".join(settings)] if settings else []
+    if key in waiting:
+        parts.append(f"waiting for upload: {', '.join(waiting[key])}")
+    lines = [f"{_label(key)}: {'; '.join(parts)}"]
+    for difference in differences(settings) if settings else []:
+        lines += _indented(difference_lines(difference))
+    return lines
+
+
+def _secret_lines(places, keys):
+    lines = []
+    for key in keys:
+        fields = {field for place in places.values() if key in place for field in place[key].secret_fields}
+        if fields:
+            lines.append(f"{_label(key)}: {', '.join(sorted(fields))}")
+    return lines
+
+
+def _label(key):
+    kind, name = key
+    return f"{kind} {name!r}"
+
+
+def _indented(lines):
+    return [f"  {line}" for line in lines]
+
+
+def _section(title, lines):
+    return ["", title, *_indented(lines)] if lines else []
+
+
+def new_test(name, client, orca_gui, repo, today):
+    """Write a test copy of orca-gui's preset to orca-gui; returns its type
+    and name."""
+    if is_test_copy(name):
+        raise RefusedError(f"{name!r} is a test copy itself; give the preset it was made from")
+    orca_presets = orca_gui.read()
+    original = _find(name, orca_presets)
+    if not original.content.get("version"):
+        raise RefusedError(f"orca-gui's {original.kind} {name!r} has no version, and Orca refuses a preset "
+                           "without one")
+    # A name deleted from the account can't be used for a new preset, so no
+    # number may come back. Once a copy is gone from the account, only git
+    # and the settings log still know of it.
+    names = [preset.name for preset in (*orca_presets, *list_presets(client))]
+    used = test_copy_numbers(today, "\n".join([*names, _settings_log(repo), _git_history(repo)]))
+    number = next(n for n in range(1, len(used) + 2) if n not in used)
+    copy = test_copy_name(today, number, name)
+    orca_gui.create(original.kind, copy, _renamed(original, copy))
+    return original.kind, copy
+
+
+def _find(name, orca_presets):
+    found = _by_name(ORCA_GUI, [p for p in orca_presets if p.name == name and p.content is not None])
+    if not found:
+        raise RefusedError(f"orca-gui has no preset {name!r}")
+    if len(found) > 1:
+        kinds = [f"a {kind}" for kind, _ in sorted(found, key=lambda key: in_order(*key))]
+        raise RefusedError(f"orca-gui has {', '.join(kinds[:-1])} and {kinds[-1]} called {name!r}; "
+                           "rename one of them")
+    return next(iter(found.values()))
+
+
+def _renamed(original, name):
+    """The preset's content under another name, in the same shape."""
+    content = {**original.content, "name": name}
+    name_field = NAME_FIELDS[original.kind]
+    if name_field in content:
+        content[name_field] = [name] if isinstance(content[name_field], list) else name
+    return content
+
+
+def _settings_log(repo):
+    """SETTINGS-LOG.md as it is now, for a copy named in a line that isn't
+    committed yet."""
+    try:
+        return (repo / "SETTINGS-LOG.md").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+    except OSError as e:
+        raise RepoError(f"could not read SETTINGS-LOG.md: {e.strerror}") from e
+
+
+def _git_history(repo):
+    """Every commit's message and change on every branch, file names and
+    removed lines included."""
+    command = ["git", "-C", str(repo), "log", "--all", "-p", "--cc", "--text", "--no-ext-diff", "--no-textconv",
+               "--no-color", "--format=%B"]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise RepoError(f"could not run git: {e.strerror}") from e
+    if result.returncode != 0:
+        raise RepoError(f"could not read the git history of {repo}: {result.stderr.strip()}")
+    return result.stdout
 
 
 def main(argv=None, client=None, orca_gui=None, repo=REPO, today=None):
@@ -58,7 +229,41 @@ def main(argv=None, client=None, orca_gui=None, repo=REPO, today=None):
     Returns the exit code. status: 0 all agree, 1 a difference, 2 something
     couldn't be read. new-test: 0 written, 1 refused, 2 something couldn't
     be read or written."""
+    parser = argparse.ArgumentParser(prog="orca-presets", description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands.add_parser("status", help="show every preset that isn't the same in the account, orca-gui and "
+                                       "presets/current, what orca-gui still has to upload, and the test copies")
+    new_test_parser = commands.add_parser(
+        "new-test", help="copy one of orca-gui's presets to \"TEST <date>-<n> <preset name>\" there, while "
+                         "orca-gui is stopped")
+    new_test_parser.add_argument("name", metavar="NAME", help="the preset to copy")
+    args = parser.parse_args(argv)
+    client = client or SshBambuddy()
+    orca_gui = orca_gui or SshOrcaGui()
+
+    if args.command == "status":
+        try:
+            report, differs = status(client, orca_gui, repo)
+        except (BambuddyError, OrcaGuiError, RepoError, SameNameError) as e:
+            return _stopped(2, e, "Nothing was compared.")
+        sys.stdout.write(report)
+        return 1 if differs else 0
+
+    try:
+        kind, copy = new_test(args.name, client, orca_gui, repo, today or date.today())
+    except (RefusedError, OrcaGuiRunningError, NameTakenError) as e:
+        return _stopped(1, e, "Nothing was written.")
+    except UnclearWriteError as e:
+        return _stopped(2, e, "The copy may have been written all the same: see status.")
+    except (BambuddyError, OrcaGuiError, RepoError, SameNameError) as e:
+        return _stopped(2, e, "Nothing was written.")
+    sys.stdout.write(f"Wrote {kind} {copy!r} to orca-gui. Orca uploads it to the account at its next start.\n")
     return 0
+
+
+def _stopped(code, error, outcome):
+    sys.stderr.write(f"orca-presets: {error}\n{outcome}\n")
+    return code
 
 
 if __name__ == "__main__":
