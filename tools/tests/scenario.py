@@ -113,6 +113,18 @@ class Scenario:
         """The orca-gui container's state, in docker's words."""
         self.config["docker"] = {"state": state}
 
+    def orca_gui_starts_after_the_next_command(self):
+        self.config["docker"] = {"state": "exited", "then": "running"}
+
+    def file_appears_while_docker_answers(self, path):
+        self.config["docker"] = {"state": "exited", "creates": str(path)}
+
+    def connection_drops_halfway_through_stdin(self):
+        self.config["ssh"] = {"cut_stdin": True}
+
+    def writes_are_cut_off_at(self, size):
+        self.config["ssh"] = {"file_limit": size}
+
     def docker_fails(self, stderr):
         self.config["docker"] = {"exit": 1, "stderr": stderr}
 
@@ -125,24 +137,26 @@ class Scenario:
         one that Orca used before it."""
         for folder in ("default", account):
             for orca_type in ORCA_TYPES.values():
-                (self.orca_user / folder / orca_type).mkdir(parents=True, exist_ok=True)
+                (self.orca_user / folder / orca_type / "base").mkdir(parents=True, exist_ok=True)
 
     def orca_path(self, kind, name, suffix=".json", folder=ORCA_ACCOUNT):
         return self.orca_user / folder / ORCA_TYPES[kind] / (name + suffix)
 
     def orca_file(self, kind, name, setting, sync_info="", folder=ORCA_ACCOUNT):
         """A preset as Orca keeps it: name.json, and name.info with what
-        waits for the account (None: a file Orca hasn't read yet has none)."""
-        content = {"from": "User", "name": name, "version": "2.8.0.16", **setting}
+        waits for the account (None: a file Orca hasn't read yet has none).
+        A preset that inherits from none has "base/" before its name."""
+        content = {"from": "User", "name": name.removeprefix("base/"), "version": "2.8.0.16", **setting}
         self.orca_path(kind, name, folder=folder).write_text(
             json.dumps(content, indent="\t", sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
         if sync_info is not None:
             self.orca_info(kind, name, sync_info, folder)
 
-    def orca_info(self, kind, name, sync_info="", folder=ORCA_ACCOUNT):
+    def orca_info(self, kind, name, sync_info="", folder=ORCA_ACCOUNT,
+                  setting_id="99999999-0000-4000-8000-000000000009"):
         self.orca_path(kind, name, ".info", folder).write_text(
             f"sync_info = {sync_info}\nuser_id = {folder}\n"
-            "setting_id = 99999999-0000-4000-8000-000000000009\nbase_id = GFSG96_00\nupdated_time = 1797521075\n",
+            f"setting_id = {setting_id}\nbase_id = GFSG96_00\nupdated_time = 1797521075\n",
             encoding="utf-8")
 
     def orca_gui(self, timeout=30):

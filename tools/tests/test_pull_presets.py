@@ -326,6 +326,37 @@ class RemovedPresets(PullTestCase):
         self.assertIn("Removed printer/P1S - 0.4 HF.json\n"
                       "Removed filament/Generic PETG HF - 0.6 & 0.8 HF nozzle.json\n", out)
 
+    def test_allowing_a_name_that_is_not_missing_changes_nothing(self):
+        self.run_pull()
+        before = tree(self.out)
+        options = ["--allow-removed", "P1S - 0.4 HF", "--allow-removed", "Never existed"]
+
+        code, _, err = self.run_pull(*options)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(tree(self.out), before)
+
+        self.remove_from_account(FILAMENT_06_ID)
+        code, _, err = self.run_pull(*options)
+        self.assertEqual(code, 1)
+        self.assertIn("no longer in the Orca account: filament 'Generic PETG HF - 0.6 & 0.8 HF nozzle';", err)
+        self.assertEqual(tree(self.out), before)
+
+    def test_allowing_a_name_that_two_types_share_covers_both(self):
+        self.remote.add_preset("filament", "44444444-0000-0000-0000-000000000005", "Fine",
+                               {"name": "Fine", "type": "filament"})
+        self.remote.add_preset("process", "44444444-0000-0000-0000-000000000006", "Fine",
+                               {"name": "Fine", "type": "print"})
+        self.run_pull()
+        self.remove_from_account("44444444-0000-0000-0000-000000000005", "44444444-0000-0000-0000-000000000006")
+
+        code, _, err = self.run_pull()
+        self.assertEqual(code, 1)
+        self.assertIn("no longer in the Orca account: filament 'Fine', process 'Fine';", err)
+
+        code, _, err = self.run_pull("--allow-removed", "Fine")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+
     def test_a_removed_preset_is_named_and_allowed_by_its_own_name_when_its_file_name_differs(self):
         self.remote.add_preset("filament", "44444444-0000-0000-0000-000000000004", "PETG 0.4/0.6",
                                {"name": "PETG 0.4/0.6", "type": "filament"})
@@ -370,6 +401,22 @@ class TestCopies(PullTestCase):
 
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out, f"Wrote 9 files to {self.out}: 2 printer, 2 filament, 1 process, 4 K-profiles\n")
+
+    def test_a_test_copys_file_from_before_is_removed_and_named_without_allowing_it(self):
+        self.run_pull()
+        for name in ("TEST 2026-12-22-1 Generic PETG HF - 0.4 HF nozzle", "TEST 2026-12-22-2 PLA"):
+            (self.out / "filament" / f"{name}.json").write_text(json.dumps({"name": name, "type": "filament"}))
+        self.remote.add_preset("filament", "10000000-0000-0000-0000-000000000003", "TEST 2026-12-22-2 PLA",
+                               {"name": "TEST 2026-12-22-2 PLA", "type": "filament"})
+
+        code, out, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES)
+        self.assertEqual(out, f"Wrote 9 files to {self.out}: 2 printer, 2 filament, 1 process, 4 K-profiles\n"
+                              "Removed filament/TEST 2026-12-22-1 Generic PETG HF - 0.4 HF nozzle.json\n"
+                              "Removed filament/TEST 2026-12-22-2 PLA.json\n"
+                              "Left out test copy: filament 'TEST 2026-12-22-2 PLA'\n")
 
     def test_a_real_preset_with_a_name_that_only_resembles_a_test_copy_is_written(self):
         names = ["TEST PLA", "Test 2026-12-22-1 PLA", "TEST 2026-12-22 PLA", "TESTING 2026-12-22-1 PLA",

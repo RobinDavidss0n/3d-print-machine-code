@@ -23,6 +23,7 @@ from tests.scenario import (HOST, LIST, ORCA_ACCOUNT, PRINTER_04_ID, TEST_KEY, S
                             fixture, kprofiles_path, tree)
 
 HEADLINE = "Presets that differ between the account, orca-gui and presets/current:"
+RUNNING = "orca-gui is running; stop it first, since Orca reads new preset files only when it starts"
 PLA = "PLA Matte - 0.4 HF"
 PRINTER = "P1S - 0.4 HF"
 PROCESS = "main - 0.4 nozzle"
@@ -186,6 +187,14 @@ class StatusWhenAllAgree(OrcaPresetsTestCase):
 
         self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 1\n", ""))
 
+    def test_presets_that_inherit_from_none_are_read_from_orcas_base_folder(self):
+        for kind, name in [("printer", "Own printer"), ("filament", "Own filament"), ("process", "Own process")]:
+            self.in_account(kind, name, notes="mine")
+            self.in_git(kind, name, notes="mine")
+            self.remote.orca_file(kind, f"base/{name}", {"notes": "mine"})
+
+        self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 3\n", ""))
+
     def test_the_presets_can_be_compared_while_the_printer_is_offline(self):
         self.pla_everywhere()
         for size in ("0.2", "0.4", "0.6", "0.8"):
@@ -276,6 +285,36 @@ class StatusWithDifferences(OrcaPresetsTestCase):
             "    account: not set\n"
             "    orca-gui: 200\n"
             "    presets/current: not set\n"), ""))
+
+    def test_an_empty_text_is_shown_apart_from_a_field_that_is_not_set(self):
+        self.in_account("process", PROCESS, brim_type="", filename_format="")
+        self.in_git("process", PROCESS, brim_type="", filename_format="")
+        self.remote.orca_file("process", PROCESS, {"filename_format": "{input_filename_base}.gcode"})
+
+        self.assertEqual(self.run_tool("status"), (1, (
+            f"{HEADLINE} 1 of 1\n"
+            "\n"
+            "process 'main - 0.4 nozzle'\n"
+            "  brim_type\n"
+            '    account: ""\n'
+            "    orca-gui: not set\n"
+            '    presets/current: ""\n'
+            "  filename_format\n"
+            '    account: ""\n'
+            "    orca-gui: {input_filename_base}.gcode\n"
+            '    presets/current: ""\n'), ""))
+
+    def test_another_filament_id_is_a_difference(self):
+        self.everywhere("filament", PLA, {"filament_id": "P1111111"}, {"filament_id": "P2222222"})
+
+        self.assertEqual(self.run_tool("status"), (1, (
+            f"{HEADLINE} 1 of 1\n"
+            "\n"
+            "filament 'PLA Matte - 0.4 HF'\n"
+            "  filament_id\n"
+            "    account: P1111111\n"
+            "    orca-gui: P2222222\n"
+            "    presets/current: P1111111\n"), ""))
 
     def test_text_of_several_lines_shows_only_the_lines_that_differ(self):
         self.in_account("printer", PRINTER, machine_start_gcode="G28\\nM104 S75\\nG92 E0")
@@ -389,6 +428,22 @@ class StatusWaitingForUpload(OrcaPresetsTestCase):
                 self.assertEqual(self.run_tool("status"), (
                     0, f"{HEADLINE} none of 1\n\nWaiting for upload in orca-gui:\n"
                        f"  filament 'PLA Matte - 0.4 HF': {expected}\n", ""))
+
+    def test_a_preset_without_an_account_id_waits_as_new_even_when_nothing_else_says_so(self):
+        self.pla_everywhere()
+        self.remote.orca_info("filament", PLA, sync_info="", setting_id="")
+
+        self.assertEqual(self.run_tool("status"), (
+            0, f"{HEADLINE} none of 1\n\nWaiting for upload in orca-gui:\n  filament 'PLA Matte - 0.4 HF': new\n", ""))
+
+    def test_a_preset_in_orcas_base_folder_waits_like_the_others(self):
+        self.everywhere("filament", "Own filament", {"notes": "mine"}, {"notes": "mine"})
+        for suffix in (".json", ".info"):
+            self.remote.orca_path("filament", "Own filament", suffix).unlink()
+        self.remote.orca_file("filament", "base/Own filament", {"notes": "mine"}, sync_info="update")
+
+        self.assertEqual(self.run_tool("status"), (
+            0, f"{HEADLINE} none of 1\n\nWaiting for upload in orca-gui:\n  filament 'Own filament': changed\n", ""))
 
     def test_a_preset_deleted_in_orca_but_not_yet_in_the_account_is_listed_as_deleted(self):
         self.in_account("filament", PLA, nozzle_temperature="220,220")
@@ -554,6 +609,11 @@ class StatusThatCannotRead(OrcaPresetsTestCase):
 
                 self.assert_not_compared("orca-gui's machine/Broken.json is not a JSON object")
 
+    def test_a_broken_preset_file_in_orcas_base_folder_is_reported_by_its_name(self):
+        self.remote.orca_path("printer", "base/Broken").write_text('{"name": "Broken"')
+
+        self.assert_not_compared("orca-gui's machine/base/Broken.json is not a JSON object")
+
     def test_a_file_or_folder_of_orca_gui_that_may_not_be_read_is_reported(self):
         cases = [
             ("preset file", self.remote.orca_path("filament", PLA), f"filament/{PLA}.json"),
@@ -643,8 +703,10 @@ class NewTest(NewTestCase):
 
     def test_a_printer_and_a_process_copy_go_into_their_own_folder_with_their_own_name_field(self):
         cases = [
-            ("printer", "machine", PRINTER, "printer_settings_id", {"machine_start_gcode": "G28\\nM104 S75"}),
-            ("process", "process", PROCESS, "print_settings_id", {"layer_height": "0.2"}),
+            ("printer", "machine", PRINTER, "printer_settings_id",
+             {"inherits": "Bambu Lab P1S 0.4 nozzle", "machine_start_gcode": "G28\\nM104 S75"}),
+            ("process", "process", PROCESS, "print_settings_id",
+             {"inherits": "0.20mm Standard @BBL X1C", "layer_height": "0.2"}),
         ]
         for kind, orca_type, name, name_field, setting in cases:
             with self.subTest(kind):
@@ -659,6 +721,17 @@ class NewTest(NewTestCase):
                 self.assertEqual(self.new_files(before), {orca_path_in_home(orca_type, copy): {
                     "from": "User", "name": copy, "version": "2.8.0.16", name_field: copy, **setting}})
 
+    def test_a_copy_of_a_preset_that_inherits_from_none_goes_into_orcas_base_folder(self):
+        self.remote.orca_file("filament", "base/Own filament", {"filament_settings_id": ["Own filament"], "inherits": ""})
+        before = tree(self.home)
+
+        code, _, err = self.run_tool("new-test", "Own filament")
+
+        copy = "TEST 2026-12-22-1 Own filament"
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.new_files(before), {orca_path_in_home("filament", f"base/{copy}"): {
+            "filament_settings_id": [copy], "from": "User", "inherits": "", "name": copy, "version": "2.8.0.16"}})
+
     def test_secret_looking_fields_are_copied_on_the_host_but_never_shown(self):
         self.remote.orca_file("printer", PRINTER, {"printer_settings_id": PRINTER, "printhost_apikey": "apikey-in-orca"})
         before = tree(self.home)
@@ -672,7 +745,7 @@ class NewTest(NewTestCase):
 
     def test_a_name_with_shell_characters_is_copied_and_runs_nothing(self):
         name = "It's 100% \"PLA\" & $(touch pwned); touch pwned"
-        self.remote.orca_file("filament", name, {"filament_settings_id": [name]})
+        self.remote.orca_file("filament", name, {"filament_settings_id": [name], "inherits": "Generic PLA"})
         before = tree(self.home)
 
         code, _, err = self.run_tool("new-test", name)
@@ -706,6 +779,7 @@ class NewTestNumbers(NewTestCase):
         cases = [
             ("account", lambda: self.in_account("process", "TEST 2026-12-22-1 main")),
             ("orca-gui", lambda: self.remote.orca_file("printer", "TEST 2026-12-22-1 P1S", {})),
+            ("orca-gui's base folder", lambda: self.remote.orca_file("filament", "base/TEST 2026-12-22-1 PLA", {})),
             ("a copy orca-gui has deleted but the account may still have",
              lambda: self.remote.orca_info("filament", "TEST 2026-12-22-1 PLA", "delete")),
             ("a commit message", lambda: self.commit("Raise the flow, seen on TEST 2026-12-22-1 PLA")),
@@ -762,8 +836,7 @@ class NewTestRefusals(NewTestCase):
             with self.subTest(state):
                 self.remote.orca_gui_is(state)
 
-                self.assert_nothing_written(1, "orca-gui is running; stop it first, since Orca reads new preset "
-                                               "files only when it starts")
+                self.assert_nothing_written(1, RUNNING)
 
     def test_it_refuses_a_preset_that_orca_gui_does_not_have(self):
         self.in_account("filament", "Only in the account")
@@ -772,6 +845,24 @@ class NewTestRefusals(NewTestCase):
                      "../../default/filament/Made before the sign-in", ""):
             with self.subTest(name):
                 self.assert_nothing_written(1, f"orca-gui has no preset {name!r}", name=name)
+
+    def test_it_refuses_when_orca_gui_starts_after_its_files_were_read(self):
+        self.remote.orca_gui_starts_after_the_next_command()
+
+        self.assert_nothing_written(1, RUNNING)
+
+    def test_it_refuses_a_test_copy(self):
+        name = f"TEST 2026-12-21-1 {PLA}"
+        self.remote.orca_file("filament", name, self.SETTING)
+
+        self.assert_nothing_written(1, f"{name!r} is a test copy itself; give the preset it was made from", name=name)
+
+    def test_it_refuses_a_preset_without_a_version(self):
+        file = self.remote.orca_path("filament", PLA)
+        file.write_text(json.dumps({"from": "User", "name": PLA, **self.SETTING}))
+
+        self.assert_nothing_written(1, "orca-gui's filament 'PLA Matte - 0.4 HF' has no version, and Orca refuses "
+                                       "a preset without one")
 
     def test_it_refuses_a_name_that_two_types_of_preset_share(self):
         self.remote.orca_file("process", PLA, {})
@@ -798,6 +889,76 @@ class NewTestRefusals(NewTestCase):
 
                 self.assertEqual(str(caught.exception), f"orca-gui already has a filament {name!r}")
                 self.assertEqual(tree(self.home), before)
+
+
+class CreatingAPresetFile(NewTestCase):
+    """SshOrcaGui.create(), where what can go wrong during the write itself
+    can be brought about."""
+
+    NAME = f"TEST 2026-12-22-1 {PLA}"
+
+    def create(self, **setting):
+        self.remote.orca_gui().create("filament", self.NAME, {
+            "inherits": "Generic PLA @BBL P1S", "name": self.NAME, "version": "2.8.0.16", **setting})
+
+    def presets(self):
+        """The files Orca would read, whatever else a write left behind."""
+        return {path: content for path, content in tree(self.home).items() if path.endswith((".json", ".info"))}
+
+    def test_one_remote_command_checks_that_orca_gui_is_stopped_and_writes_the_file(self):
+        before = tree(self.home)
+
+        self.create()
+
+        self.assertEqual(list(self.new_files(before)), [orca_path_in_home("filament", self.NAME)])
+        self.assertEqual((len(self.remote.ssh_calls()), len(self.remote.docker_calls())), (1, 1))
+
+    def test_nothing_is_written_when_orca_gui_runs_at_that_moment(self):
+        self.remote.orca_gui_is("running")
+        before = tree(self.home)
+
+        with self.assertRaises(orca_presets.OrcaGuiRunningError) as caught:
+            self.create()
+
+        self.assertEqual(str(caught.exception), RUNNING)
+        self.assertEqual(tree(self.home), before)
+
+    def test_a_file_somebody_else_writes_at_that_moment_is_not_replaced(self):
+        self.remote.file_appears_while_docker_answers(self.remote.orca_path("filament", self.NAME))
+
+        with self.assertRaises(orca_presets.NameTakenError):
+            self.create()
+
+        self.assertEqual(self.remote.orca_path("filament", self.NAME).read_text(),
+                         '{"name": "Written by somebody else"}\n')
+
+    def test_a_write_that_is_cut_off_leaves_no_preset_file(self):
+        cases = [
+            ("the connection drops", self.remote.connection_drops_halfway_through_stdin,
+             "could not ssh to printer-vm: Connection to printer-vm closed by remote host."),
+            ("the disk is full", lambda: self.remote.writes_are_cut_off_at(4096),
+             f"could not write orca-gui's filament/{self.NAME}.json: File too large"),
+        ]
+        for label, cut_off, message in cases:
+            with self.subTest(label):
+                self.remote.config.pop("ssh", None)
+                cut_off()
+                before = self.presets()
+
+                with self.assertRaises(orca_presets.OrcaGuiError) as caught:
+                    self.create(filament_start_gcode=["M400\\n" * 2000])
+
+                self.assertEqual(str(caught.exception), message)
+                self.assertEqual(self.presets(), before)
+
+    def test_a_values_text_never_shows_on_a_command_line(self):
+        before = tree(self.home)
+
+        self.create(printhost_apikey="apikey-in-orca")
+
+        self.assertEqual([content["printhost_apikey"] for content in self.new_files(before).values()],
+                         ["apikey-in-orca"])
+        self.assertNotIn("apikey-in-orca", " ".join(self.remote.ssh_calls()[0]))
 
 
 class NewTestFailures(NewTestCase):
