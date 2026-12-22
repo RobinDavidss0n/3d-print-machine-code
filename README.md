@@ -12,9 +12,10 @@ wiper), sliced in OrcaSlicer.
 | `start/04-hf-nz.gcode` | Start G-code for the 0.4 HF nozzle (stock 0.4 + SteinWipe) | Printer preset for 0.4 HF → Machine start G-code |
 | `start/06-hf-nz.gcode` | Start G-code for the 0.6 HF nozzle (stock 0.6 + SteinWipe) | Printer preset for 0.6 HF → Machine start G-code |
 | `start/08-hf-nz.gcode` | Start G-code for the 0.8 HF nozzle (stock 0.8 + SteinWipe) | Printer preset for 0.8 HF → Machine start G-code |
+| `end/end.gcode` | End G-code for every nozzle (Bambu stock + SteinWipe): wipes while hot and while cooling, so no string is left hanging | Every printer preset → Machine G-code → Machine end G-code |
 | `steinwipe/custom.gcode` | The SteinWipe wipe cycle | Every printer preset → Machine G-code → Template Custom G-code |
 | `steinwipe/filament-change.gcode` | Filament change with a wipe after the swap | Every printer preset → Change filament G-code |
-| `steinwipe/notes.txt` | The two flag lines that switch SteinWipe on | Every printer preset → Notes, one per line |
+| `steinwipe/notes.txt` | The three flag lines that switch SteinWipe on | Every printer preset → Notes, one per line |
 | `presets/current/` | The Orca presets and printer K-profiles as they are now, written by `pull-presets` | — |
 | `presets/calibration/` | The presets the calibration prints are sliced with, copied from the Orca on the home server; `pull-presets` doesn't touch them | — |
 | `presets/2026-12-old/` | Backup of every preset and K-profile before the fresh start in December 2026 | — |
@@ -26,6 +27,7 @@ block added; its first line names the repo file, so a copy pasted into
 Orca shows where it came from. The SteinWipe block only runs when the
 printer preset's Notes hold the line `steinwipe_before_abl`; otherwise
 the stock nozzle wipe runs.
+The end file works the same way, with the Notes line `steinwipe_at_end`.
 
 ## pull-presets
 
