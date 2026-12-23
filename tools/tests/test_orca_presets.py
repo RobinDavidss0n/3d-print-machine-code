@@ -645,6 +645,63 @@ class StatusLeftOutValues(BuiltInPresetsTestCase):
             "    orca-gui: not set (inherits 245)\n"
             "    presets/current: 245,245,245\n")
 
+    def test_a_value_that_equals_the_inherited_one_only_in_part_is_a_difference(self):
+        cases = [  # the field, the others' text, what orca-gui's left-out one is told as
+            ("one nozzle unlike the value that stands for both", "nozzle_temperature", "245,250", "inherits 245"),
+            ("no value for the second nozzle", "filament_flow_ratio", "0.95", "inherits 0.95,0.952"),
+            ("an override off for the nozzle that has a value", "filament_retraction_length", "nil,nil",
+             "inherits nil,0.4"),
+            ("an override that no preset sets, on for one nozzle", "filament_retract_lift_above", "nil,0.2",
+             "inherits nil"),
+        ]
+        for label, field, text, told in cases:
+            with self.subTest(label):
+                self.setUp()
+                self.petg(account={field: text}, git={field: text})
+
+                self.assert_differs(
+                    f"  {field}\n"
+                    f"    account: {text}\n"
+                    f"    orca-gui: not set ({told})\n"
+                    f"    presets/current: {text}\n")
+
+    def test_a_value_that_orca_does_not_keep_per_nozzle_is_not_repeated_for_the_second_one(self):
+        # Both nozzle types are for one extruder, and a second nozzle_diameter
+        # is a second extruder. Orca repeats only the values in its lists
+        # *_options_with_variant (PrintConfig.cpp).
+        self.remote.built_in("printer", "Bambu Lab P1S 0.4 nozzle", {
+            "printer_extruder_variant": TWO_NOZZLES, "nozzle_diameter": ["0.4"], "max_layer_height": ["0.28"]})
+        parent = {"inherits": "Bambu Lab P1S 0.4 nozzle"}
+        self.everywhere("printer", PRINTER, {**parent, "nozzle_diameter": "0.4,0.4", "max_layer_height": "0.28,0.28"},
+                        parent)
+
+        self.assertEqual(self.run_tool("status"), (1, (
+            f"{HEADLINE} 1 of 1\n"
+            "\n"
+            "printer 'P1S - 0.4 HF'\n"
+            "  max_layer_height\n"
+            "    account: 0.28,0.28\n"
+            "    orca-gui: not set (inherits 0.28)\n"
+            "    presets/current: 0.28,0.28\n"
+            "  nozzle_diameter\n"
+            "    account: 0.4,0.4\n"
+            "    orca-gui: not set (inherits 0.4)\n"
+            "    presets/current: 0.4,0.4\n"), ""))
+
+    def test_a_file_of_orca_gui_without_the_list_of_nozzle_types_does_not_inherit_that_list(self):
+        # Orca reads a file's values by the list in that file. Without one it
+        # keeps the first value only, so 245,255 becomes 245 for both
+        # (extend_default_config_length in Preset.cpp).
+        text = {"filament_extruder_variant": '"Direct Drive Standard";"Direct Drive High Flow"',
+                "nozzle_temperature": "245,255"}
+        self.petg(account=text, orca={"nozzle_temperature": ["245", "255"]}, git=text)
+
+        self.assert_differs(
+            "  filament_extruder_variant\n"
+            '    account: "Direct Drive Standard";"Direct Drive High Flow"\n'
+            "    orca-gui: not set\n"
+            '    presets/current: "Direct Drive Standard";"Direct Drive High Flow"\n')
+
     def test_text_of_several_lines_is_compared_line_by_line_with_the_inherited_text(self):
         text = {"filament_start_gcode": '"; start\\n{if true}M106 P3 S255"'}
         self.petg(account=text, git=text)
@@ -904,6 +961,21 @@ class StatusUnknownBuiltInValues(BuiltInPresetsTestCase):
             "    orca-gui: not set (inherits Orca's own default, which is unknown)\n"
             "    presets/current: 20\n")
 
+    def test_a_nil_that_is_no_override_and_that_no_preset_sets_is_not_taken_for_off(self):
+        self.petg(account={"filament_ramming_travel_time": "nil,nil"}, git={"filament_ramming_travel_time": "nil,nil"})
+
+        self.assert_differs(
+            "  filament_ramming_travel_time\n"
+            "    account: nil,nil (nil inherits Orca's own default, which is unknown)\n"
+            "    orca-gui: not set (inherits Orca's own default, which is unknown)\n"
+            "    presets/current: nil,nil (nil inherits Orca's own default, which is unknown)\n")
+
+    def test_a_preset_of_another_maker_is_not_taken_for_the_parent(self):
+        self.remote.built_in("filament", "Prusament PETG", {"filament_type": ["PETG"]}, vendor="Prusa")
+        self.petg_without_a_type(parent="Prusament PETG")
+
+        self.assert_unknown("filament 'Prusament PETG': no built-in filament has that name")
+
     def test_a_value_of_a_preset_between_is_known_even_when_its_built_in_parent_is_not(self):
         self.everywhere("filament", "My PETG", {"inherits": "Gone", "filament_type": "PETG"},
                         {"inherits": "Gone", "filament_type": ["PETG"]})
@@ -995,6 +1067,33 @@ class StatusBuiltInVersions(BuiltInPresetsTestCase):
                 self.petg(account={"filament_type": "PETG"})
 
                 self.assert_same_with_note(f"BBL: their versions could not be compared: {reason}")
+
+    def test_a_version_file_that_docker_hands_over_as_a_link_leaves_the_built_in_values_unknown(self):
+        packed = self.packed / "BBL.opc"
+        packed.rename(self.packed / "BBL-2.opc")
+        packed.symlink_to("BBL-2.opc")
+        self.petg(account={"filament_type": "PETG"})
+
+        code, out, err = self.run_tool("status")
+
+        self.assertEqual((code, err), (1, ""))
+        self.assertTrue(out.startswith(
+            f"{HEADLINE} 1 of 1\n\nfilament '{PETG}'\n"
+            "  filament_type\n"
+            "    account: PETG\n"
+            "    orca-gui: not set (inherits an unknown value)\n"
+            "    presets/current: not set (inherits an unknown value)\n"
+            f"\n{UNKNOWN_VALUES}\n"
+            "  the command for Orca's built-in presets on printer-vm failed (exit 1): "), out)
+
+    def test_the_library_a_bambu_preset_inherits_from_counts_too(self):
+        self.remote.built_in("filament", "Panchroma @base", {"filament_type": ["PVA"]}, vendor="OrcaFilamentLibrary")
+        self.remote.built_in("filament", "Panchroma @BBL X1C", {"inherits": "Panchroma @base"})
+        (self.system / "OrcaFilamentLibrary.opc").write_bytes(b"another version")
+        self.everywhere("filament", PETG, {"inherits": "Panchroma @BBL X1C", "filament_type": "PVA"},
+                        {"inherits": "Panchroma @BBL X1C"})
+
+        self.assert_same_with_note("OrcaFilamentLibrary: the two have different versions of it")
 
     def test_only_the_set_of_built_in_presets_that_was_used_counts(self):
         (self.system / "OrcaFilamentLibrary.opc").write_bytes(b"another version")
@@ -1120,6 +1219,25 @@ class StatusJustDeleted(OrcaPresetsTestCase):
             "process 'main - 0.4 nozzle'\n"
             "  missing in the account\n"
             f"\n{self.NOTE}\n"
+            "  process 'main - 0.4 nozzle'\n"), ""))
+
+    def test_an_account_where_no_listed_preset_is_found_misses_every_preset(self):
+        for entry in self.remote.listing["filament"]:
+            self.remote.answer_with_file(f"{LIST}/{entry['setting_id']}", "error-404-profile.json", status=404)
+        self.deleted_but_listed("process", PROCESS)
+        self.in_git("process", PROCESS, layer_height="0.2")
+
+        self.assertEqual(self.run_tool("status"), (1, (
+            f"{HEADLINE} 2 of 2\n"
+            "\n"
+            "filament 'PLA Matte - 0.4 HF'\n"
+            "  missing in the account\n"
+            "\n"
+            "process 'main - 0.4 nozzle'\n"
+            "  missing in the account\n"
+            "  missing in orca-gui\n"
+            f"\n{self.NOTE}\n"
+            "  filament 'PLA Matte - 0.4 HF'\n"
             "  process 'main - 0.4 nozzle'\n"), ""))
 
     def test_a_deleted_test_copy_is_named_and_no_longer_listed_as_one(self):

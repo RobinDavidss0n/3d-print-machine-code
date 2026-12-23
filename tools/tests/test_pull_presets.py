@@ -277,8 +277,8 @@ class RemovedPresets(PullTestCase):
         """Gone from the account, but still in Bambuddy's list."""
         self.remote.answer_with_file(f"{LIST}/{setting_id}", "error-404-profile.json", status=404)
 
-    def assert_stops_on_the_just_deleted_printer(self, before):
-        self.assertEqual(self.run_pull(), (1, "", (
+    def assert_stops_on_the_just_deleted_printer(self, before, *options):
+        self.assertEqual(self.run_pull(*options), (1, "", (
             "pull-presets: no longer in the Orca account: printer 'P1S - 0.4 HF' (just deleted: Bambuddy's list "
             "still names it); for each one removed on purpose, pass --allow-removed \"<name>\"\n"
             "Nothing was written.\n")))
@@ -307,6 +307,30 @@ class RemovedPresets(PullTestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(set(tree(self.out)), RECORDED_FILES - {"printer/P1S - 0.4 HF.json"})
         self.assertIn("Removed printer/P1S - 0.4 HF.json\n", out)
+
+    def test_allowing_one_just_deleted_preset_does_not_allow_another(self):
+        self.run_pull()
+        before = tree(self.out)
+        self.just_deleted(PRINTER_04_ID)
+        self.just_deleted(FILAMENT_06_ID)
+
+        self.assert_stops_on_the_just_deleted_printer(before, "--allow-removed", "Generic PETG HF - 0.6 & 0.8 HF nozzle")
+
+    def test_an_account_where_no_listed_preset_is_found_stops_the_pull_and_names_them_all(self):
+        self.run_pull()
+        before = tree(self.out)
+        for entries in self.remote.listing.values():
+            for entry in entries:
+                self.just_deleted(entry["setting_id"])
+
+        gone = " (just deleted: Bambuddy's list still names it)"
+        self.assertEqual(self.run_pull(), (1, "", (
+            "pull-presets: no longer in the Orca account: "
+            f"printer 'Bambu Lab P1S - 0.15'{gone}, printer 'P1S - 0.4 HF'{gone}, "
+            f"filament 'Generic PETG HF - 0.4 HF nozzle'{gone}, "
+            f"filament 'Generic PETG HF - 0.6 & 0.8 HF nozzle'{gone}, process 'main - 0.4 nozzle'{gone}; "
+            "for each one removed on purpose, pass --allow-removed \"<name>\"\nNothing was written.\n")))
+        self.assertEqual(tree(self.out), before)
 
     def test_a_just_deleted_preset_whose_name_the_account_has_again_is_not_missing(self):
         self.just_deleted(PRINTER_04_ID)
