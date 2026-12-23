@@ -57,6 +57,11 @@ them. For one that was deleted or renamed on purpose, pass its old name
 with `--allow-removed`, once per preset; its file is then removed. The file
 of a K-profile that is gone from the printer is removed without asking.
 
+For up to 5 minutes after a preset was deleted, Bambuddy still lists it but
+can't find it. The pull stops on it in the same way, also when it never had a
+file, and the message says "just deleted". Pass `--allow-removed`, or run the
+pull again later.
+
 Test copies (below) are left out and named in the summary.
 
 Orca stores only what a preset changes from the preset it inherits from,
@@ -89,8 +94,9 @@ test copies. It only reads, and works while `orca-gui` runs.
 | 2 | Something couldn't be read, or the tool itself failed, so nothing was compared |
 
 - Bambuddy keeps its list of the account's presets for up to 5 minutes: a
-  preset that was just uploaded can still be called missing in the account,
-  and a deleted one still be found there. Run it again later.
+  preset that was just uploaded can still be called missing in the account.
+  Run it again later. One that was just deleted is still listed too, but can't
+  be found: it is named as just deleted, and counts as missing in the account.
 - An upload the account refused is not listed as waiting, since Orca doesn't
   write that down; the values that differ still show it.
 - Fields that look like secrets are named but not compared, and their

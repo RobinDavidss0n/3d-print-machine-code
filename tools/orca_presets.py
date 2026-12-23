@@ -16,7 +16,7 @@ import traceback
 from datetime import date
 from pathlib import Path
 
-from account_presets import BambuddyError, SshBambuddy, list_presets, read_preset
+from account_presets import BambuddyError, NotFoundError, SshBambuddy, list_presets, read_preset
 from compare import ACCOUNT, GIT, IN_A_SENTENCE, ORCA_GUI, PLACES, difference_lines, differences
 from orca_gui import NameTakenError, OrcaGuiError, OrcaGuiRunningError, SshOrcaGui, UnclearWriteError
 from presets import (PRESET_TYPES, Preset, in_order, is_test_copy, parse_object, preset_name, test_copy_name,
@@ -50,8 +50,9 @@ class RefusedError(Exception):
 def status(client, orca_gui, repo):
     """The report on every preset, and whether one differs between places."""
     orca_presets = orca_gui.read()
+    in_account, just_deleted = _read_account(client)
     places = {
-        ACCOUNT: _by_name(ACCOUNT, [read_preset(client, listed) for listed in list_presets(client)]),
+        ACCOUNT: _by_name(ACCOUNT, in_account),
         ORCA_GUI: _by_name(ORCA_GUI, [Preset.from_content(p.kind, p.name, p.content)
                                       for p in orca_presets if p.content is not None]),
         GIT: _by_name(GIT, _presets_in_git(repo)),
@@ -75,8 +76,22 @@ def status(client, orca_gui, repo):
     lines += _section("Waiting for upload in orca-gui:",
                       [f"{_label(key)}: {', '.join(waiting[key])}" for key in real if key in waiting])
     lines += _section("Test copies:", [line for key in copies for line in _copy_lines(places, key, waiting)])
+    lines += _section("Just deleted from the account, though Bambuddy's list still names them (for up to 5 minutes):",
+                      [_label(key) for key in just_deleted if key not in places[ACCOUNT]])
     lines += _section("Not compared, since they look like secrets:", _secret_lines(places, every))
     return "\n".join(lines) + "\n", bool(differing)
+
+
+def _read_account(client):
+    """The presets in the account, and the (type, name) of those that were
+    deleted from it so lately that they are still listed."""
+    presets, just_deleted = [], []
+    for listed in list_presets(client):
+        try:
+            presets.append(read_preset(client, listed))
+        except NotFoundError:
+            just_deleted.append((listed.kind, listed.name))
+    return presets, just_deleted
 
 
 def _by_name(place, presets):

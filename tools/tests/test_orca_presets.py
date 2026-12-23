@@ -575,6 +575,52 @@ class StatusWaitingForUpload(OrcaPresetsTestCase):
             "  filament 'PLA Matte - 0.4 HF': deleted\n"), ""))
 
 
+class StatusJustDeleted(OrcaPresetsTestCase):
+    """Bambuddy's list lags up to 5 minutes, so it can name a preset that is
+    gone from the account; only asking for the preset itself shows it."""
+
+    NOTE = "Just deleted from the account, though Bambuddy's list still names them (for up to 5 minutes):"
+
+    def setUp(self):
+        super().setUp()
+        self.pla_everywhere()
+
+    def deleted_but_listed(self, kind, name):
+        self.in_account(kind, name, layer_height="0.2")
+        setting_id = self.remote.listing[kind][-1]["setting_id"]
+        self.remote.answer_with_file(f"{LIST}/{setting_id}", "error-404-profile.json", status=404)
+
+    def test_a_preset_deleted_everywhere_is_named_and_the_others_are_compared(self):
+        self.deleted_but_listed("process", PROCESS)
+
+        self.assertEqual(self.run_tool("status"), (
+            0, f"{HEADLINE} none of 1\n\n{self.NOTE}\n  process 'main - 0.4 nozzle'\n", ""))
+
+    def test_a_preset_the_other_places_still_have_is_missing_in_the_account(self):
+        self.deleted_but_listed("process", PROCESS)
+        self.remote.orca_file("process", PROCESS, {"layer_height": "0.2"})
+        self.in_git("process", PROCESS, layer_height="0.2")
+
+        self.assertEqual(self.run_tool("status"), (1, (
+            f"{HEADLINE} 1 of 2\n"
+            "\n"
+            "process 'main - 0.4 nozzle'\n"
+            "  missing in the account\n"
+            f"\n{self.NOTE}\n"
+            "  process 'main - 0.4 nozzle'\n"), ""))
+
+    def test_a_deleted_test_copy_is_named_and_no_longer_listed_as_one(self):
+        self.deleted_but_listed("filament", f"TEST 2026-12-22-1 {PLA}")
+
+        self.assertEqual(self.run_tool("status"), (
+            0, f"{HEADLINE} none of 1\n\n{self.NOTE}\n  filament 'TEST 2026-12-22-1 PLA Matte - 0.4 HF'\n", ""))
+
+    def test_a_deleted_preset_whose_name_the_account_has_again_is_there(self):
+        self.deleted_but_listed("filament", PLA)
+
+        self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 1\n", ""))
+
+
 class StatusTestCopies(OrcaPresetsTestCase):
     COPY = f"TEST 2026-12-22-1 {PLA}"
 
@@ -672,10 +718,14 @@ class StatusThatCannotRead(OrcaPresetsTestCase):
 
     def test_one_unreadable_preset_in_the_account_stops_the_comparison(self):
         self.remote.list_with(**fixture("profiles-list.json"))
-        self.remote.answer_with_file(f"{LIST}/{PRINTER_04_ID}", "error-404-profile.json", status=404)
+        self.remote.answer(f"{LIST}/{PRINTER_04_ID}", {"detail": "Orca Cloud did not answer"}, status=502)
 
-        self.assert_not_compared(f"Bambuddy refused GET {LIST}/{PRINTER_04_ID} (HTTP 404): Orca Cloud profile "
-                                 "'does-not-exist' not found (scanned 23 profiles)")
+        self.assert_not_compared(f"Bambuddy refused GET {LIST}/{PRINTER_04_ID} (HTTP 502): Orca Cloud did not answer")
+
+    def test_an_account_whose_list_is_not_found_is_not_taken_for_an_empty_one(self):
+        self.remote.answer(LIST, {"detail": "Not Found"}, status=404)
+
+        self.assert_not_compared(f"Bambuddy refused GET {LIST} (HTTP 404): Not Found")
 
     def test_an_odd_answer_from_the_account_stops_the_comparison(self):
         self.remote.answer(LIST, {"filament": [], "printer": []})

@@ -273,6 +273,52 @@ class RemovedPresets(PullTestCase):
                               "pass --allow-removed \"<name>\"\nNothing was written.\n")
         self.assertEqual(tree(self.out), before)
 
+    def just_deleted(self, setting_id):
+        """Gone from the account, but still in Bambuddy's list."""
+        self.remote.answer_with_file(f"{LIST}/{setting_id}", "error-404-profile.json", status=404)
+
+    def assert_stops_on_the_just_deleted_printer(self, before):
+        self.assertEqual(self.run_pull(), (1, "", (
+            "pull-presets: no longer in the Orca account: printer 'P1S - 0.4 HF' (just deleted: Bambuddy's list "
+            "still names it); for each one removed on purpose, pass --allow-removed \"<name>\"\n"
+            "Nothing was written.\n")))
+        self.assertEqual(tree(self.out), before)
+
+    def test_a_preset_the_list_still_names_after_its_deletion_stops_the_pull_too(self):
+        self.run_pull()
+        before = tree(self.out)
+        self.just_deleted(PRINTER_04_ID)
+        self.remote.add_preset("printer", "88888888-0000-0000-0000-000000000008", "P1S new",
+                               {"name": "P1S new", "type": "printer", "z_hop": "0.4,0.4"})
+
+        self.assert_stops_on_the_just_deleted_printer(before)
+
+    def test_a_just_deleted_preset_stops_the_pull_also_when_it_never_had_a_file(self):
+        self.just_deleted(PRINTER_04_ID)
+
+        self.assert_stops_on_the_just_deleted_printer({})
+
+    def test_a_just_deleted_preset_that_is_allowed_by_name_has_its_file_removed_and_the_rest_stay(self):
+        self.run_pull()
+        self.just_deleted(PRINTER_04_ID)
+
+        code, out, err = self.run_pull("--allow-removed", "P1S - 0.4 HF")
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(set(tree(self.out)), RECORDED_FILES - {"printer/P1S - 0.4 HF.json"})
+        self.assertIn("Removed printer/P1S - 0.4 HF.json\n", out)
+
+    def test_a_just_deleted_preset_whose_name_the_account_has_again_is_not_missing(self):
+        self.just_deleted(PRINTER_04_ID)
+        self.remote.add_preset("printer", "88888888-0000-0000-0000-000000000008", "P1S - 0.4 HF",
+                               {"name": "P1S - 0.4 HF", "type": "printer", "z_hop": "0.4,0.4"})
+
+        code, _, err = self.run_pull()
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.read("printer/P1S - 0.4 HF.json"),
+                         {"name": "P1S - 0.4 HF", "type": "printer", "z_hop": "0.4,0.4"})
+
     def test_an_account_that_answers_with_no_presets_at_all_stops_the_pull(self):
         self.run_pull()
         before = tree(self.out)
@@ -602,13 +648,12 @@ class FailedFetches(PullTestCase):
         self.assert_fails_without_changes(
             before, f"Bambuddy refused GET {LIST} (HTTP 401): Orca Cloud is not connected — sign in first.")
 
-    def test_a_profile_gone_between_list_and_detail_is_reported_and_nothing_changes(self):
+    def test_a_preset_that_cannot_be_read_is_reported_and_nothing_changes(self):
         before = self.prefill()
-        self.remote.answer_with_file(f"{LIST}/{PRINTER_04_ID}", "error-404-profile.json", status=404)
+        self.remote.answer(f"{LIST}/{PRINTER_04_ID}", {"detail": "Orca Cloud did not answer"}, status=502)
 
         self.assert_fails_without_changes(
-            before, f"Bambuddy refused GET {LIST}/{PRINTER_04_ID} (HTTP 404): Orca Cloud profile "
-                    "'does-not-exist' not found (scanned 23 profiles)")
+            before, f"Bambuddy refused GET {LIST}/{PRINTER_04_ID} (HTTP 502): Orca Cloud did not answer")
 
     def test_the_printer_being_offline_for_k_profiles_is_reported_and_nothing_changes(self):
         before = self.prefill()
