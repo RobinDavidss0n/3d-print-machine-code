@@ -20,29 +20,41 @@ G1 X100 F12000 ; wipe
 M620 S255
 G1 X20 Y50 F12000
 G1 Y-3
+{if printer_notes =~ /.*^(steinwipe_at_end)$.*/}
+; The filament is cut here and isn't needed hot any more. The AMS takes about
+; 20 s to wind it back, with the head held over the chute: cool meanwhile, so
+; less runs out and the strings that do go stiff.
+M106 P1 S255
+M104 S{nozzle_temperature[current_extruder] - 35}
+{endif}
 T255
 G1 X65 F12000
 G1 Y265
+{if printer_notes =~ /.*^(steinwipe_at_end)$.*/}
+; Snap the strings off before any wipe, which would fold them onto the nozzle:
+; the shake from the start code.
+M400
+G1 X70 F9000
+G1 X76 F15000
+G1 X65 F15000
+G1 X76 F15000
+G1 X65 F15000
+G1 X80 F6000
+G1 X95 F15000
+G1 X80 F15000
+{endif}
 G1 X100 F12000 ; wipe
 M621 S255
 {if printer_notes =~ /.*^(steinwipe_at_end)$.*/}
-;___________ wipe while hot, then keep wiping while cooling ____________
-; The nozzle oozes until it has cooled, and the rubber wiper only takes
-; plastic off while it is still soft.
-M106 P1 S255 ; cool the nozzle from here on
+;___________ wipe while soft, and once more when it has stopped oozing ____________
+; The rubber wiper only takes plastic off while it is still soft.
 M104 S{nozzle_temperature[current_extruder] - 75}
 G1 X165 F15000 ; wipe on the silicone mouth on the way out
 G0 X158 Y258
 {template_custom_gcode}
 G1 X65 Y245 F12000 ; back over the chute, the same way in as above
 G1 Y265 F3000
-M109 S{nozzle_temperature[current_extruder] - 35} ; wait over the chute while it cools
-G1 X165 F15000 ; wipe on the silicone mouth on the way out
-G0 X158 Y258
-{template_custom_gcode}
-G1 X65 Y245 F12000 ; back over the chute, the same way in as above
-G1 Y265 F3000
-M109 S{nozzle_temperature[current_extruder] - 75}
+M109 S{nozzle_temperature[current_extruder] - 75} ; wait over the chute while it cools
 G1 X165 F15000 ; wipe on the silicone mouth on the way out
 G0 X158 Y258
 {template_custom_gcode}

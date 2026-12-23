@@ -12,7 +12,7 @@ wiper), sliced in OrcaSlicer.
 | `start/04-hf-nz.gcode` | Start G-code for the 0.4 HF nozzle (stock 0.4 + SteinWipe) | Printer preset for 0.4 HF → Machine start G-code |
 | `start/06-hf-nz.gcode` | Start G-code for the 0.6 HF nozzle (stock 0.6 + SteinWipe) | Printer preset for 0.6 HF → Machine start G-code |
 | `start/08-hf-nz.gcode` | Start G-code for the 0.8 HF nozzle (stock 0.8 + SteinWipe) | Printer preset for 0.8 HF → Machine start G-code |
-| `end/end.gcode` | End G-code for every nozzle (Bambu stock + SteinWipe): wipes while hot and while cooling, so no string is left hanging | Every printer preset → Machine G-code → Machine end G-code |
+| `end/end.gcode` | End G-code for every nozzle (Bambu stock + SteinWipe): cools during the unload, shakes strings off, then wipes, so no string is left hanging | Every printer preset → Machine G-code → Machine end G-code |
 | `steinwipe/custom.gcode` | The SteinWipe wipe cycle | Every printer preset → Machine G-code → Template Custom G-code |
 | `steinwipe/filament-change.gcode` | Filament change with a wipe after the swap | Every printer preset → Change filament G-code |
 | `steinwipe/notes.txt` | The three flag lines that switch SteinWipe on | Every printer preset → Notes, one per line |
