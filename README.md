@@ -17,7 +17,6 @@ wiper), sliced in OrcaSlicer.
 | `steinwipe/filament-change.gcode` | Filament change with a wipe after the swap | Every printer preset → Change filament G-code |
 | `steinwipe/notes.txt` | The three flag lines that switch SteinWipe on | Every printer preset → Notes, one per line |
 | `presets/current/` | The Orca presets and printer K-profiles as they are now, written by `pull-presets` | — |
-| `presets/calibration/` | The presets the calibration prints are sliced with, copied from the Orca on the home server; `pull-presets` doesn't touch them | — |
 | `presets/2026-12-old/` | Backup of every preset and K-profile before the fresh start in December 2026 | — |
 | `SETTINGS-LOG.md` | One line per changed setting: what, old → new, why, and the test print that showed it | — |
 | `CALIBRATION.md` | Calibration results per nozzle and filament | — |
