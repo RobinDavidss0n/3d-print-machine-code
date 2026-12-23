@@ -496,6 +496,519 @@ class StatusWithDifferences(OrcaPresetsTestCase):
             1, f"{HEADLINE} 1 of 1\n\nfilament 'PETG 0.4/0.6'\n  missing in orca-gui\n", ""))
 
 
+PETG = "Bambu PETG HF - 0.4 HF nozzle"
+PETG_PARENT = "Bambu PETG HF @BBL X1C"
+TWO_NOZZLES = ["Direct Drive Standard", "Direct Drive High Flow"]
+UNKNOWN_VALUES = "Built-in values that are unknown, so a value that is not set may be the same:"
+OTHER_VERSION = "Built-in values that may not be orca-gui's, since they were read from orca-slicer-api:"
+
+
+class BuiltInPresetsTestCase(OrcaPresetsTestCase):
+    """Starts with a few of Orca's built-in presets, in the shapes of the
+    real ones: a chain of parents, with a template for a printer that has a
+    standard and a high-flow nozzle."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote.install_built_in_presets()
+        self.remote.built_in("filament", "fdm_filament_common", {
+            "instantiation": "false", "filament_type": ["PLA"], "fan_max_speed": ["100"], "filament_vendor": ["Generic"],
+            "filament_wipe": ["0"]}, subfolder="base")
+        self.remote.built_in("filament", "Bambu PETG HF @base", {
+            "instantiation": "false", "inherits": "fdm_filament_common", "filament_type": ["PETG"],
+            "fan_max_speed": ["40"], "nozzle_temperature": ["245"], "filament_retraction_length": ["0.9"],
+            "filament_start_gcode": ["; start\n{if true}M106 P3 S180"]})
+        self.remote.built_in("filament", "fdm_filament_template_direct_dual", {
+            "instantiation": "false", "filament_extruder_variant": TWO_NOZZLES, "filament_wipe": ["nil", "nil"],
+            "filament_retraction_length": ["nil", "nil"]})
+        self.remote.built_in("filament", PETG_PARENT, {
+            "inherits": "Bambu PETG HF @base", "include": ["fdm_filament_template_direct_dual"],
+            "filament_flow_ratio": ["0.95", "0.952"], "filament_retraction_length": ["nil", "0.4"],
+            "compatible_printers": ["Bambu Lab X1 Carbon 0.4 nozzle", "Bambu Lab X1 0.4 nozzle"]})
+
+    def petg(self, account=None, orca=None, git=None):
+        """The preset with its own values in each place, and PETG_PARENT as
+        its parent."""
+        self.in_account("filament", PETG, **{"inherits": PETG_PARENT, **(account or {})})
+        self.remote.orca_file("filament", PETG, {"inherits": PETG_PARENT, **(orca or {})})
+        self.in_git("filament", PETG, **{"inherits": PETG_PARENT, **(git or {})})
+
+    def assert_same(self):
+        self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 1\n", ""))
+
+    def assert_differs(self, lines, then=""):
+        self.assertEqual(self.run_tool("status"), (1, f"{HEADLINE} 1 of 1\n\nfilament '{PETG}'\n{lines}{then}", ""))
+
+
+class StatusLeftOutValues(BuiltInPresetsTestCase):
+    """A value a preset leaves out is the one it inherits."""
+
+    def test_a_value_left_out_in_orca_gui_that_the_others_write_out_is_the_same_value(self):
+        cases = [  # where the parent has it from, the field, the account's text
+            ("the parent itself", "filament_retraction_length", "nil,0.4"),
+            ("the parent's own parent", "filament_type", "PETG"),
+            ("the first in the chain", "filament_vendor", "Generic"),
+            ("a template the parent includes, over what it inherits", "filament_wipe", "nil,nil"),
+            ("one value for every nozzle", "nozzle_temperature", "245,245"),
+            ("no preset: an override of the printer's value is off", "filament_retract_lift_above", "nil,nil"),
+            ("a list of texts", "compatible_printers", '"Bambu Lab X1 Carbon 0.4 nozzle";"Bambu Lab X1 0.4 nozzle"'),
+            ("text of several lines", "filament_start_gcode", '"; start\\n{if true}M106 P3 S180"'),
+        ]
+        for label, field, text in cases:
+            with self.subTest(label):
+                self.setUp()
+                self.petg(account={field: text}, git={field: text})
+
+                self.assert_same()
+
+    def test_it_does_not_matter_which_place_leaves_the_value_out(self):
+        text, value = {"filament_retraction_length": "nil,0.4"}, {"filament_retraction_length": ["nil", "0.4"]}
+        cases = [
+            ("the account", {"orca": value, "git": text}),
+            ("presets/current", {"account": text, "orca": value}),
+            ("the account and presets/current", {"orca": value}),
+            ("orca-gui and presets/current", {"account": text}),
+        ]
+        for label, places in cases:
+            with self.subTest(label):
+                self.setUp()
+                self.petg(**places)
+
+                self.assert_same()
+
+    def test_values_that_printers_and_processes_leave_out_are_inherited_too(self):
+        self.remote.built_in("printer", "Bambu Lab P1S 0.4 nozzle", {
+            "printer_extruder_variant": TWO_NOZZLES, "retraction_length": ["0.8"], "machine_pause_gcode": "M400 U1"})
+        self.remote.built_in("process", "0.20mm Standard @BBL X1C", {
+            "print_extruder_variant": TWO_NOZZLES, "outer_wall_speed": ["200"], "seam_position": "aligned"})
+        cases = [
+            ("printer", PRINTER, "Bambu Lab P1S 0.4 nozzle",
+             {"retraction_length": "0.8,0.8", "machine_pause_gcode": "M400 U1"}),
+            ("process", PROCESS, "0.20mm Standard @BBL X1C",
+             {"outer_wall_speed": "200,200", "seam_position": "aligned"}),
+        ]
+        for kind, name, parent, values in cases:
+            self.everywhere(kind, name, {"inherits": parent, **values}, {"inherits": parent})
+
+        self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 2\n", ""))
+
+    def test_a_template_can_be_included_by_its_name_alone(self):
+        self.remote.built_in("filament", "Bambu ABS @BBL X1C", {"include": "fdm_filament_template_direct_dual"})
+        self.everywhere("filament", PETG, {"inherits": "Bambu ABS @BBL X1C", "filament_wipe": "nil,nil"},
+                        {"inherits": "Bambu ABS @BBL X1C"})
+
+        self.assert_same()
+
+    def test_a_parent_in_orcas_filament_library_is_found_too(self):
+        self.remote.built_in("filament", "Generic ABS @base", {"filament_type": ["ABS"]}, vendor="OrcaFilamentLibrary")
+        self.remote.built_in("filament", "Generic ABS", {"inherits": "Generic ABS @base", "filament_z_hop": ["0.2"]},
+                             vendor="OrcaFilamentLibrary")
+        own = {"inherits": "Generic ABS", "filament_type": "ABS", "filament_z_hop": "0.2", "filament_wipe": "nil"}
+        self.everywhere("filament", PETG, own, {"inherits": "Generic ABS"})
+
+        self.assert_same()
+
+    def test_a_bambu_preset_can_inherit_from_orcas_filament_library(self):
+        self.remote.built_in("filament", "Panchroma @base", {"filament_type": ["PVA"]}, vendor="OrcaFilamentLibrary")
+        self.remote.built_in("filament", "Panchroma @BBL X1C", {"inherits": "Panchroma @base"})
+        self.everywhere("filament", PETG, {"inherits": "Panchroma @BBL X1C", "filament_type": "PVA"},
+                        {"inherits": "Panchroma @BBL X1C"})
+
+        self.assert_same()
+
+    def test_a_value_unlike_the_inherited_one_is_a_difference_and_shows_what_the_left_out_one_amounts_to(self):
+        self.petg(account={"filament_retraction_length": "nil,0.6", "filament_type": "PETG", "filament_wipe": "1,1"},
+                  orca={"filament_wipe": ["1", "1"]},
+                  git={"filament_retraction_length": "nil,0.4", "nozzle_temperature": "250,250"})
+
+        self.assert_differs(
+            "  filament_retraction_length\n"
+            "    account: nil,0.6\n"
+            "    orca-gui: not set (inherits nil,0.4)\n"
+            "    presets/current: nil,0.4\n"
+            "  filament_wipe\n"
+            "    account: 1,1\n"
+            "    orca-gui: 1,1\n"
+            "    presets/current: not set (inherits nil,nil)\n"
+            "  nozzle_temperature\n"
+            "    account: not set (inherits 245)\n"
+            "    orca-gui: not set (inherits 245)\n"
+            "    presets/current: 250,250\n")
+
+    def test_one_inherited_value_stands_for_as_many_values_as_the_parent_has_nozzles_and_no_more(self):
+        text = {"nozzle_temperature": "245,245,245"}
+        self.petg(account=text, git=text)
+
+        self.assert_differs(
+            "  nozzle_temperature\n"
+            "    account: 245,245,245\n"
+            "    orca-gui: not set (inherits 245)\n"
+            "    presets/current: 245,245,245\n")
+
+    def test_text_of_several_lines_is_compared_line_by_line_with_the_inherited_text(self):
+        text = {"filament_start_gcode": '"; start\\n{if true}M106 P3 S255"'}
+        self.petg(account=text, git=text)
+
+        self.assert_differs(
+            "  filament_start_gcode\n"
+            "    account: 2 lines\n"
+            "    orca-gui: not set (inherits 2 lines)\n"
+            "    presets/current: 2 lines\n"
+            "  filament_start_gcode, orca-gui against the account\n"
+            '    -{if true}M106 P3 S255"\n'
+            '    +{if true}M106 P3 S180"\n')
+
+    def test_an_override_switched_off_where_the_parent_has_a_value_is_a_difference(self):
+        self.remote.built_in("filament", "Generic TPU", {"filament_z_hop": ["0.2"]})
+        self.everywhere("filament", PETG, {"inherits": "Generic TPU", "filament_z_hop": "nil"},
+                        {"inherits": "Generic TPU"})
+
+        self.assert_differs(
+            "  filament_z_hop\n"
+            "    account: nil\n"
+            "    orca-gui: not set (inherits 0.2)\n"
+            "    presets/current: nil\n")
+
+    def test_another_parent_is_a_difference_and_each_place_inherits_from_its_own(self):
+        self.remote.built_in("filament", "Generic PETG", {"filament_type": ["PETG"], "nozzle_temperature": ["230"]})
+        self.petg(account={"nozzle_temperature": "245,245", "filament_type": "PETG"},
+                  orca={"inherits": "Generic PETG"}, git={"filament_type": "PETG"})
+
+        self.assert_differs(
+            "  inherits\n"
+            "    account: Bambu PETG HF @BBL X1C\n"
+            "    orca-gui: Generic PETG\n"
+            "    presets/current: Bambu PETG HF @BBL X1C\n"
+            "  nozzle_temperature\n"
+            "    account: 245,245\n"
+            "    orca-gui: not set (inherits 230)\n"
+            "    presets/current: not set (inherits 245,245)\n")
+
+    def test_a_parent_named_in_some_places_only_is_a_difference(self):
+        self.in_account("filament", PETG, inherits=PETG_PARENT)
+        self.in_git("filament", PETG, inherits=PETG_PARENT)
+        self.remote.orca_file("filament", PETG, {})
+
+        self.assert_differs(
+            "  inherits\n"
+            "    account: Bambu PETG HF @BBL X1C\n"
+            "    orca-gui: not set\n"
+            "    presets/current: Bambu PETG HF @BBL X1C\n")
+
+    def test_what_a_preset_says_of_itself_is_never_inherited(self):
+        self.remote.built_in("filament", "Described", {"description": "Bambu's", "filament_settings_id": ["Described"]})
+        own = {"inherits": "Described", "description": "Bambu's", "filament_settings_id": "Described"}
+        self.everywhere("filament", PETG, own, {"inherits": "Described"})
+
+        self.assert_differs(
+            "  description\n"
+            "    account: Bambu's\n"
+            "    orca-gui: not set\n"
+            "    presets/current: Bambu's\n"
+            "  filament_settings_id\n"
+            "    account: Described\n"
+            "    orca-gui: not set\n"
+            "    presets/current: Described\n")
+
+    def test_a_preset_of_the_user_between_gives_its_values_first(self):
+        self.everywhere("filament", "My PETG", {"inherits": PETG_PARENT, "nozzle_temperature": "255,255"},
+                        {"inherits": PETG_PARENT, "nozzle_temperature": ["255", "255"]})
+        self.everywhere("filament", PETG,
+                        {"inherits": "My PETG", "nozzle_temperature": "255,255", "filament_type": "PETG"},
+                        {"inherits": "My PETG"})
+
+        self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 2\n", ""))
+
+    def test_a_nil_in_a_preset_of_the_user_between_is_what_that_one_inherits(self):
+        self.everywhere("filament", "My PETG", {"inherits": PETG_PARENT, "nozzle_temperature": "245,255"},
+                        {"inherits": PETG_PARENT, "nozzle_temperature": ["nil", "255"]})
+        self.everywhere("filament", PETG, {"inherits": "My PETG", "nozzle_temperature": "245,255"},
+                        {"inherits": "My PETG"})
+
+        self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 2\n", ""))
+
+    def test_a_preset_of_the_user_between_counts_as_it_is_in_the_same_place(self):
+        self.everywhere("filament", "My PETG", {"inherits": PETG_PARENT, "fan_max_speed": "60"},
+                        {"inherits": PETG_PARENT, "fan_max_speed": ["80"]})
+        self.everywhere("filament", PETG, {"inherits": "My PETG", "fan_max_speed": "60"}, {"inherits": "My PETG"})
+
+        self.assertEqual(self.run_tool("status"), (1, (
+            f"{HEADLINE} 2 of 2\n"
+            "\n"
+            "filament 'Bambu PETG HF - 0.4 HF nozzle'\n"
+            "  fan_max_speed\n"
+            "    account: 60\n"
+            "    orca-gui: not set (inherits 80)\n"
+            "    presets/current: 60\n"
+            "\n"
+            "filament 'My PETG'\n"
+            "  fan_max_speed\n"
+            "    account: 60\n"
+            "    orca-gui: 80\n"
+            "    presets/current: 60\n"), ""))
+
+    def test_a_preset_named_like_its_built_in_parent_inherits_from_that(self):
+        self.everywhere("filament", PETG_PARENT, {"inherits": PETG_PARENT, "filament_type": "PETG"},
+                        {"inherits": PETG_PARENT})
+
+        self.assert_same()
+
+    def test_nil_for_one_nozzle_in_orcas_file_is_the_inherited_value_for_that_nozzle(self):
+        cases = [  # the field, orca-gui's file, the account's text
+            ("one inherited value for every nozzle", "nozzle_temperature", ["nil", "255"], "245,255"),
+            ("an inherited value per nozzle", "filament_flow_ratio", ["0.97", "nil"], "0.97,0.952"),
+        ]
+        for label, field, value, text in cases:
+            with self.subTest(label):
+                self.setUp()
+                self.petg(account={field: text}, orca={field: value}, git={field: text})
+
+                self.assert_same()
+
+    def test_a_different_value_beside_a_nil_is_shown_with_what_the_nil_amounts_to(self):
+        text = {"nozzle_temperature": "245,250"}
+        self.petg(account=text, orca={"nozzle_temperature": ["nil", "255"]}, git=text)
+
+        self.assert_differs(
+            "  nozzle_temperature\n"
+            "    account: 245,250\n"
+            "    orca-gui: 245,255 (saved as nil,255, where nil is the inherited value)\n"
+            "    presets/current: 245,250\n")
+
+    def test_nil_in_an_override_of_the_printers_value_is_a_value_of_its_own(self):
+        text = {"filament_retraction_length": "nil,0.4"}
+        self.petg(account=text, orca={"filament_retraction_length": ["nil", "nil"]}, git=text)
+
+        self.assert_differs(
+            "  filament_retraction_length\n"
+            "    account: nil,0.4\n"
+            "    orca-gui: nil,nil\n"
+            "    presets/current: nil,0.4\n")
+
+    def test_a_test_copy_shows_only_the_values_that_are_not_the_inherited_ones(self):
+        copy = f"TEST 2026-12-22-1 {PETG}"
+        self.petg()
+        self.in_account("filament", copy, inherits=PETG_PARENT, filament_type="PETG", nozzle_temperature="250,250")
+        self.remote.orca_file("filament", copy, {"inherits": PETG_PARENT})
+
+        self.assertEqual(self.run_tool("status"), (0, (
+            f"{HEADLINE} none of 1\n"
+            "\n"
+            "Test copies:\n"
+            f"  filament '{copy}': account, orca-gui\n"
+            "    nozzle_temperature\n"
+            "      account: 250,250\n"
+            "      orca-gui: not set (inherits 245)\n"), ""))
+
+    def test_the_built_in_presets_are_read_at_once_and_nothing_is_changed(self):
+        self.remote.orca_gui_is("running")
+        for name in ("One", "Two"):
+            self.everywhere("filament", name, {"inherits": PETG_PARENT, "filament_type": "PETG"},
+                            {"inherits": PETG_PARENT})
+        calls_for_the_places = 1 + 1 + 2  # orca-gui's files, the account's list, its two presets
+        before = tree(self.remote.dir / "home"), tree(self.remote.slicer), tree(self.repo)
+
+        self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 2\n", ""))
+
+        self.assertEqual(len(self.remote.ssh_calls()), calls_for_the_places + 1)
+        self.assertEqual({(call[0], call[-1]) for call in self.remote.docker_calls()}, {("cp", "-")})
+        self.assertEqual((tree(self.remote.dir / "home"), tree(self.remote.slicer), tree(self.repo)), before)
+
+
+class StatusUnknownBuiltInValues(BuiltInPresetsTestCase):
+    """What a left-out value amounts to is never guessed: the difference is
+    shown, with why the value is unknown."""
+
+    def petg_without_a_type(self, parent=PETG_PARENT):
+        self.everywhere("filament", PETG, {"inherits": parent, "filament_type": "PETG"}, {"inherits": parent})
+
+    def assert_unknown(self, reason):
+        self.assert_differs(
+            "  filament_type\n"
+            "    account: PETG\n"
+            "    orca-gui: not set (inherits an unknown value)\n"
+            "    presets/current: PETG\n",
+            then=f"\n{UNKNOWN_VALUES}\n  {reason}\n")
+
+    def test_a_parent_that_is_no_built_in_preset_is_named(self):
+        self.petg_without_a_type(parent="Renamed @BBL X1C")
+
+        self.assert_unknown("filament 'Renamed @BBL X1C': no built-in filament has that name")
+
+    def test_a_broken_or_incomplete_chain_of_parents_is_named_with_what_is_wrong(self):
+        def break_file(name):
+            self.remote.built_in_path("filament", name).write_text('{"name": "cut o')
+
+        def without(name):
+            self.remote.built_in_path("filament", name).unlink()
+
+        cases = [
+            ("a broken parent", lambda: break_file(PETG_PARENT), f"the file of '{PETG_PARENT}' is not a JSON object"),
+            ("a broken file further up", lambda: break_file("Bambu PETG HF @base"),
+             "the file of 'Bambu PETG HF @base' is not a JSON object"),
+            ("a missing parent further up", lambda: without("Bambu PETG HF @base"),
+             "it needs 'Bambu PETG HF @base', which no built-in filament is called"),
+            ("a missing template", lambda: without("fdm_filament_template_direct_dual"),
+             "it needs 'fdm_filament_template_direct_dual', which no built-in filament is called"),
+            ("a chain that goes round", lambda: self.remote.built_in(
+                "filament", "Bambu PETG HF @base", {"inherits": PETG_PARENT}),
+             f"'{PETG_PARENT}' inherits from itself"),
+        ]
+        for label, damage, reason in cases:
+            with self.subTest(label):
+                self.setUp()
+                damage()
+                self.petg_without_a_type()
+
+                self.assert_unknown(f"filament '{PETG_PARENT}': {reason}")
+
+    def test_a_broken_built_in_preset_that_no_preset_needs_does_not_matter(self):
+        self.remote.built_in_path("filament", "Other").write_text("{")
+        self.petg_without_a_type()
+
+        self.assert_same()
+
+    def test_built_in_presets_that_cannot_be_read_at_all_are_reported_once_with_the_reason(self):
+        def no_container():
+            shutil.rmtree(self.remote.slicer.parent)
+
+        def no_presets():
+            shutil.rmtree(self.remote.slicer / "bundled-profiles")
+
+        cases = [
+            ("no container", no_container, "Error response from daemon: No such container: orca-slicer-api"),
+            ("another layout", no_presets, "Error response from daemon: Could not find the file "
+                                           "/app/bundled-profiles/. in container orca-slicer-api"),
+            ("docker refuses", lambda: self.remote.docker_fails("permission denied"), "permission denied"),
+        ]
+        for label, break_it, reason in cases:
+            with self.subTest(label):
+                self.setUp()
+                break_it()
+                self.petg_without_a_type()
+
+                self.assert_unknown(f"could not read Orca's built-in presets: {reason}")
+
+    def test_a_lost_connection_for_the_built_in_presets_still_shows_the_comparison(self):
+        self.remote.answer_to_the_second_orca_gui_command_is_lost()
+        self.petg_without_a_type()
+
+        self.assert_unknown("could not ssh to printer-vm: Connection to printer-vm closed by remote host.")
+
+    def test_a_value_that_no_built_in_preset_sets_is_orcas_own_default_which_is_unknown(self):
+        self.everywhere("filament", PETG, {"inherits": PETG_PARENT, "filament_cost": "20"}, {"inherits": PETG_PARENT})
+
+        self.assert_differs(
+            "  filament_cost\n"
+            "    account: 20\n"
+            "    orca-gui: not set (inherits Orca's own default, which is unknown)\n"
+            "    presets/current: 20\n")
+
+    def test_a_value_of_a_preset_between_is_known_even_when_its_built_in_parent_is_not(self):
+        self.everywhere("filament", "My PETG", {"inherits": "Gone", "filament_type": "PETG"},
+                        {"inherits": "Gone", "filament_type": ["PETG"]})
+        self.petg_without_a_type(parent="My PETG")
+
+        self.assertEqual(self.run_tool("status"), (0, f"{HEADLINE} none of 2\n", ""))
+
+    def test_a_preset_between_that_inherits_from_none_leaves_the_rest_to_orcas_defaults(self):
+        self.everywhere("filament", "My PETG", {"filament_type": "PETG"}, {"filament_type": ["PETG"]})
+        self.everywhere("filament", PETG, {"inherits": "My PETG", "filament_type": "PETG", "filament_cost": "20"},
+                        {"inherits": "My PETG"})
+
+        self.assertEqual(self.run_tool("status"), (1, (
+            f"{HEADLINE} 1 of 2\n"
+            "\n"
+            f"filament '{PETG}'\n"
+            "  filament_cost\n"
+            "    account: 20\n"
+            "    orca-gui: not set (inherits Orca's own default, which is unknown)\n"
+            "    presets/current: 20\n"), ""))
+
+    def test_an_override_is_not_taken_for_off_when_the_parent_is_unknown(self):
+        self.everywhere("filament", PETG, {"inherits": "Gone", "filament_wipe": "nil"}, {"inherits": "Gone"})
+
+        self.assert_differs(
+            "  filament_wipe\n"
+            "    account: nil\n"
+            "    orca-gui: not set (inherits an unknown value)\n"
+            "    presets/current: nil\n",
+            then=f"\n{UNKNOWN_VALUES}\n  filament 'Gone': no built-in filament has that name\n")
+
+    def test_two_presets_of_the_user_that_inherit_from_each_other_have_no_built_in_parent(self):
+        self.everywhere("filament", "My PETG", {"inherits": PETG}, {"inherits": PETG})
+        self.everywhere("filament", PETG, {"inherits": "My PETG", "filament_type": "PETG"}, {"inherits": "My PETG"})
+
+        self.assertEqual(self.run_tool("status"), (1, (
+            f"{HEADLINE} 1 of 2\n"
+            "\n"
+            f"filament '{PETG}'\n"
+            "  filament_type\n"
+            "    account: PETG\n"
+            "    orca-gui: not set (inherits an unknown value)\n"
+            "    presets/current: PETG\n"
+            f"\n{UNKNOWN_VALUES}\n"
+            f"  filament '{PETG}': no built-in filament has that name\n"), ""))
+
+    def test_a_nil_whose_inherited_value_is_unknown_is_shown_as_it_is(self):
+        text = {"inherits": "Gone", "nozzle_temperature": "245,255"}
+        self.everywhere("filament", PETG, text, {"inherits": "Gone", "nozzle_temperature": ["nil", "255"]})
+
+        self.assert_differs(
+            "  nozzle_temperature\n"
+            "    account: 245,255\n"
+            "    orca-gui: nil,255 (nil inherits an unknown value)\n"
+            "    presets/current: 245,255\n",
+            then=f"\n{UNKNOWN_VALUES}\n  filament 'Gone': no built-in filament has that name\n")
+
+
+class StatusBuiltInVersions(BuiltInPresetsTestCase):
+    """The built-in values come from another Orca than orca-gui, so they
+    hold only while both have the same version of them."""
+
+    def setUp(self):
+        super().setUp()
+        self.system = self.remote.orca_user.parent / "system"
+        self.packed = self.remote.slicer / "squashfs-root" / "resources" / "profiles"
+
+    def assert_same_with_note(self, note):
+        self.assertEqual(self.run_tool("status"),
+                         (0, f"{HEADLINE} none of 1\n\n{OTHER_VERSION}\n  {note}\n", ""))
+
+    def test_another_version_in_orca_gui_is_told_with_the_result(self):
+        (self.system / "BBL.opc").write_bytes(b"ZCRO\x02\x00 a newer version")
+        self.petg(account={"filament_type": "PETG"})
+
+        self.assert_same_with_note("BBL: the two have different versions of it")
+
+    def test_a_version_that_cannot_be_compared_is_told_with_the_reason(self):
+        cases = [
+            ("not in orca-gui", lambda: self.system, "orca-gui's BBL.opc: No such file or directory"),
+            ("not in orca-slicer-api", lambda: self.packed,
+             "Error response from daemon: Could not find the file /app/squashfs-root/resources/profiles/BBL.opc "
+             "in container orca-slicer-api"),
+        ]
+        for label, folder, reason in cases:
+            with self.subTest(label):
+                self.setUp()
+                (folder() / "BBL.opc").unlink()
+                self.petg(account={"filament_type": "PETG"})
+
+                self.assert_same_with_note(f"BBL: their versions could not be compared: {reason}")
+
+    def test_only_the_set_of_built_in_presets_that_was_used_counts(self):
+        (self.system / "OrcaFilamentLibrary.opc").write_bytes(b"another version")
+        self.petg(account={"filament_type": "PETG"})
+
+        self.assert_same()
+
+    def test_the_version_does_not_matter_when_no_built_in_value_was_needed(self):
+        (self.system / "BBL.opc").write_bytes(b"another version")
+        self.petg()
+
+        self.assert_same()
+
+
 class StatusWaitingForUpload(OrcaPresetsTestCase):
     def test_a_preset_orca_has_still_to_upload_is_listed_with_what_waits(self):
         cases = [

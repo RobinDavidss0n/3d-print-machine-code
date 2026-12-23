@@ -31,6 +31,9 @@ ORCA_ACCOUNT = "00000000-1111-4222-8333-444444444444"
 # Orca's folder for each type of preset.
 ORCA_TYPES = {"printer": "machine", "filament": "filament", "process": "process"}
 
+# The two sets of built-in presets that the printer's presets come from.
+VENDORS = ("BBL", "OrcaFilamentLibrary")
+
 
 def kprofiles_path(size):
     return f"/api/v1/printers/1/kprofiles/?nozzle_diameter={size}"
@@ -168,6 +171,42 @@ class Scenario:
             f"sync_info = {sync_info}\nuser_id = {folder}\n"
             f"setting_id = {setting_id}\nbase_id = GFSG96_00\nupdated_time = 1797521075\n",
             encoding="utf-8")
+
+    @property
+    def slicer(self):
+        """The files of the orca-slicer-api container, which has Orca's
+        built-in presets as JSON."""
+        return self.dir / "orca-slicer-api" / "app"
+
+    def install_built_in_presets(self):
+        """Two Orcas of one version: orca-gui with its built-in presets in
+        binary files, and orca-slicer-api with the same files and the JSON
+        that built_in adds to."""
+        packed = self.slicer / "squashfs-root" / "resources" / "profiles"
+        system = self.orca_user.parent / "system"
+        for folder in (packed, system):
+            folder.mkdir(parents=True)
+            for vendor in VENDORS:
+                (folder / f"{vendor}.opc").write_bytes(b"ZCRO\x02\x00 the presets of " + vendor.encode())
+        for vendor in VENDORS:
+            (self.slicer / "bundled-profiles" / vendor).mkdir(parents=True)
+        # Beside the presets there are files that are none
+        (self.slicer / "bundled-profiles" / "BBL.json").write_text('{"name": "Bambulab", "version": "02.08.00.16"}')
+        (self.slicer / "bundled-profiles" / "BBL" / "cover.png").write_bytes(b"\x89PNG")
+        (self.slicer / "bundled-profiles" / "BBL" / "cli_config.json").write_text('{"printer": {}}')
+        (self.slicer / "bundled-profiles" / "BBL" / "filament").mkdir()
+        (self.slicer / "bundled-profiles" / "BBL" / "filament" / "filament_id_map.json").write_text('{"data": []}')
+
+    def built_in_path(self, kind, name, vendor="BBL", subfolder=""):
+        return self.slicer / "bundled-profiles" / vendor / ORCA_TYPES[kind] / subfolder / f"{name}.json"
+
+    def built_in(self, kind, name, values, vendor="BBL", subfolder=""):
+        """One of Orca's built-in presets, with the values it sets itself."""
+        path = self.built_in_path(kind, name, vendor, subfolder)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"type": ORCA_TYPES[kind], "name": name, "from": "system",
+                                    "instantiation": "true", **values}, indent="\t", ensure_ascii=False),
+                        encoding="utf-8")
 
     def orca_gui(self, timeout=30):
         self.save()

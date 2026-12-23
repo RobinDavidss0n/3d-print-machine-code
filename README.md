@@ -87,6 +87,39 @@ Names every preset that is missing in a place or has another value there,
 with the value in each place, what `orca-gui` still has to upload, and the
 test copies. It only reads, and works while `orca-gui` runs.
 
+A preset holds only what it changes from the preset it inherits from. The
+account writes some values out all the same, such as retraction overrides
+that are off, where `orca-gui` leaves them out. So a value that is left out
+counts as the inherited one, from Orca's built-in preset or from a preset of
+your own in between, and presets that mean the same are the same. Where such
+a value does differ, `status` shows what the left-out one amounts to:
+
+```
+  filament_retraction_length
+    account: nil,0.6
+    orca-gui: not set (inherits nil,0.4)
+    presets/current: nil,0.6
+```
+
+- `nil` for one nozzle in a file of `orca-gui` is the inherited value for
+  that nozzle too: `245,255 (saved as nil,255, where nil is the inherited
+  value)`. Only in the filament overrides of the printer's retraction, z-hop,
+  wipe and ironing is `nil` a value of its own: the printer's value holds.
+- `inherits` is compared itself, and each place's left-out values are those
+  of the parent it names.
+- When the inherited value is unknown, the difference is shown with "inherits
+  an unknown value" and the reason below: a parent that is no built-in preset
+  (renamed or removed in a newer Orca), or built-in presets that can't be
+  read. "Orca's own default" is a value that no preset in the chain sets;
+  those defaults are in no file.
+
+The built-in presets are read from the container `orca-slicer-api`
+(Bambuddy's slicer), which has them as JSON; `orca-gui` has them only as
+binary files. `status` compares the binary files of the two, and says so
+under the result when they differ or can't be compared: a value called the
+same may then be another one in `orca-gui`. Bring both to the same version of
+Orca to be sure.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Every preset is the same in all three places. Waiting uploads and test copies don't change that |
