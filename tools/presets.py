@@ -15,6 +15,9 @@ VOLATILE_PRESET_FIELDS = frozenset(
 SECRET_FIELD = re.compile(
     r"api_?key|password|passwd|secret|token|access_?code|credential|cookie|auth|^print_?host", re.I)
 
+# The field in each type of preset that repeats its name.
+NAME_FIELDS = {"printer": "printer_settings_id", "filament": "filament_settings_id", "process": "print_settings_id"}
+
 TEST_COPY_NAME = re.compile(r"TEST [0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+ .")
 
 

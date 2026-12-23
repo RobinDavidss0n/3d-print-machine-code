@@ -33,6 +33,10 @@ class FetchError(BambuddyError):
     """ssh, curl or Bambuddy failed to answer a request."""
 
 
+class NotFoundError(FetchError):
+    """Bambuddy answered 404: it has nothing at that path."""
+
+
 class MalformedAnswerError(BambuddyError):
     def __init__(self, path, what):
         super().__init__(f"unexpected answer from Bambuddy for GET {path}: {what}")
@@ -73,9 +77,10 @@ class SshBambuddy:
         if code == CURL_TIMEOUT:
             return FetchError(f"Bambuddy did not answer GET {path} within {self.ssh.timeout} s")
         if code == CURL_HTTP_ERROR:
-            status = re.search(r"error: (\d{3})", stderr)
-            return FetchError(f"Bambuddy refused GET {path} (HTTP {status.group(1) if status else '?'}): "
-                              f"{_error_detail(result.stdout) or stderr}")
+            match = re.search(r"error: (\d{3})", stderr)
+            status = match.group(1) if match else "?"
+            error = NotFoundError if status == "404" else FetchError
+            return error(f"Bambuddy refused GET {path} (HTTP {status}): {_error_detail(result.stdout) or stderr}")
         return FetchError(f"GET {path} through {host} failed (exit {code}): {stderr}")
 
 
@@ -112,7 +117,8 @@ def list_presets(client):
 
 
 def read_preset(client, listed):
-    """The preset with its settings."""
+    """The preset with its settings. Raises NotFoundError when it is in the
+    list but no longer in the account: it was deleted a moment ago."""
     path = f"{PROFILES_PATH}/{quote(listed.setting_id, safe='')}"
     detail = client.get(path)
     content = detail.get("setting") if isinstance(detail, dict) else None

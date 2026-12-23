@@ -14,7 +14,8 @@ fields that look like secrets, so `git diff` after a pull shows exactly
 the settings that changed. The file of a K-profile that no longer exists is
 removed. For a preset that no longer exists the pull stops, so that an
 account that lost presets can't empty the folder; --allow-removed names one
-that was removed on purpose. Test copies ("TEST <date>-<n> <preset name>")
+that was removed on purpose. It stops the same way for a preset that was
+just deleted, which Bambuddy still lists but can't find. Test copies ("TEST <date>-<n> <preset name>")
 are left out. Everything is fetched and checked before anything is written:
 a failed or odd answer leaves the folder as it was.
 
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from account_presets import BambuddyError, MalformedAnswerError, SshBambuddy, list_presets, read_preset
+from account_presets import BambuddyError, MalformedAnswerError, NotFoundError, SshBambuddy, list_presets, read_preset
 from presets import PRESET_TYPES, in_order, is_test_copy, parse_object, preset_name, settings_of
 from ssh_host import DEFAULT_HOST
 
@@ -57,8 +58,10 @@ class NameCollisionError(PullError):
 
 
 class MissingPresetsError(PullError):
-    def __init__(self, missing):
-        names = ", ".join(f"{kind} {name!r}" for kind, name in missing)
+    def __init__(self, missing, just_deleted):
+        names = ", ".join(f"{kind} {name!r}" + (" (just deleted: Bambuddy's list still names it)"
+                                                if (kind, name) in just_deleted else "")
+                          for kind, name in missing)
         super().__init__(f"no longer in the Orca account: {names}; for each one removed on purpose, "
                          'pass --allow-removed "<name>"')
 
@@ -67,10 +70,12 @@ class MissingPresetsError(PullError):
 class Snapshot:
     """Everything one pull will write: relative path -> file content, per
     relative path the secret-looking fields left out, and the (type, name)
-    of the test copies left out."""
+    of the test copies left out and of the presets that are still listed but
+    no longer in the account."""
     files: dict = field(default_factory=dict)
     stripped: dict = field(default_factory=dict)
     test_copies: list = field(default_factory=list)
+    just_deleted: list = field(default_factory=list)
 
 
 @dataclass
@@ -89,12 +94,19 @@ def pull(client):
         if is_test_copy(listed.name):
             snapshot.test_copies.append((listed.kind, listed.name))
             continue
-        preset = read_preset(client, listed)
-        relpath = PurePosixPath(preset.kind, safe_file_name(preset.name))
-        _add(snapshot, owners, relpath, preset.name, preset.settings, preset.secret_fields)
+        try:
+            preset = read_preset(client, listed)
+        except NotFoundError:
+            snapshot.just_deleted.append((listed.kind, listed.name))
+            continue
+        _add(snapshot, owners, _relpath(preset.kind, preset.name), preset.name, preset.settings, preset.secret_fields)
     for relpath, name, content in _fetch_kprofiles(client):
         _add(snapshot, owners, relpath, name, *settings_of(content, VOLATILE_KPROFILE_FIELDS))
     return snapshot
+
+
+def _relpath(kind, name):
+    return PurePosixPath(kind, safe_file_name(name))
 
 
 def _fetch_kprofiles(client):
@@ -135,15 +147,17 @@ def safe_file_name(name):
 
 def check_none_missing(snapshot, out_dir, allowed):
     """Raise MissingPresetsError when writing the snapshot would remove the
-    file of a preset that isn't a test copy and whose name isn't in allowed."""
-    missing = []
+    file of a preset that isn't a test copy and whose name isn't in allowed,
+    or when such a preset was just deleted, whether it has a file or not."""
+    missing = {(kind, name) for kind, name in snapshot.just_deleted
+               if name not in allowed and _relpath(kind, name).as_posix() not in snapshot.files}
     for kind in PRESET_TYPES:
         for file in _files_to_remove(snapshot, out_dir, kind):
             name = preset_name(parse_object(file.read_bytes()), file)
             if not is_test_copy(name) and name not in allowed:
-                missing.append((kind, name))
+                missing.add((kind, name))
     if missing:
-        raise MissingPresetsError(sorted(missing, key=lambda preset: in_order(*preset)))
+        raise MissingPresetsError(sorted(missing, key=lambda preset: in_order(*preset)), snapshot.just_deleted)
 
 
 def _files_to_remove(snapshot, out_dir, folder):

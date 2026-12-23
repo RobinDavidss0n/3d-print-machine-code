@@ -4,12 +4,16 @@ server: read from its files, and new ones written while it is stopped.
 Orca reads its preset files only when it starts and writes them when a
 preset is saved. Beside each <name>.json it keeps a <name>.info with the
 preset's account id and what still has to be sent to the account.
+
+Orca's built-in presets are in orca-gui only as binary files. They are read
+from the container orca-slicer-api on the same host, which has them as JSON.
 """
 import json
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
+from inheritance import BuiltInPresets
 from presets import parse_object
 from ssh_host import DEFAULT_HOST, SSH_CMD, TIMEOUT_SECONDS, SshError, SshHost
 
@@ -70,6 +74,23 @@ class SshOrcaGui:
         self._raise_failure(answer)
         return _presets(answer["account"], answer["files"])
 
+    def read_built_in(self, wanted):
+        """Orca's built-in presets that are in wanted, a list of (type,
+        name), as BuiltInPresets. Changes nothing."""
+        request = {"do": "read built-in", "presets": [(ORCA_FOLDERS[kind], name) for kind, name in wanted]}
+        try:
+            answer = self._ask(request, "Orca's built-in presets")
+        except SshError as e:
+            raise OrcaGuiError(str(e)) from e
+        self._raise_failure(answer)
+        result = BuiltInPresets(version_notes=[_version_note(**version) for version in answer["versions"]])
+        for (kind, name), found in zip(wanted, answer["presets"]):
+            if "settings" in found:
+                result.settings[kind, name] = found["settings"]
+            else:
+                result.problems[kind, name] = f"{kind} {name!r}: {_problem(kind, name, **found)}"
+        return result
+
     def create(self, kind, name, setting):
         """Write setting as a new preset file, without an .info file. kind is
         "printer", "filament" or "process"; a preset that inherits from none
@@ -123,9 +144,29 @@ class SshOrcaGui:
                                    "no account's folder")
             raise OrcaGuiError(f"{USER_FOLDER} on {host} holds {answer['count']} accounts' folders; remove the one "
                                "that is no longer used")
+        if failed == "built-in":
+            raise OrcaGuiError(f"could not read Orca's built-in presets: {answer['reason']}")
         if failed == "state":
             raise OrcaGuiError(f"could not tell whether orca-gui runs: {answer['reason']}")
         raise OrcaGuiError(f"could not {failed} orca-gui's {answer['file']}: {answer['reason']}")
+
+
+def _problem(kind, name, problem, of):
+    """Why a built-in preset is unknown. of: the preset in its chain of
+    parents and templates that is the cause."""
+    if problem == "broken":
+        return f"the file of {of!r} is not a JSON object"
+    if problem == "round":
+        return f"{of!r} inherits from itself"
+    if of == name:
+        return f"no built-in {kind} has that name"
+    return f"it needs {of!r}, which no built-in {kind} is called"
+
+
+def _version_note(vendor, reason):
+    if reason is None:
+        return f"{vendor}: the two have different versions of it"
+    return f"{vendor}: their versions could not be compared: {reason}"
 
 
 def _presets(account, files):

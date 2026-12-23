@@ -3,11 +3,16 @@
 The account keeps every value as one text, and git holds that text. Orca's
 files hold lists and unescaped text. So a value from a file is first put in
 the account's form, which is also the form shown.
+
+The account writes out some values that are equal to the parent's, which
+Orca's files leave out. So a value that isn't set counts as the inherited one.
 """
 import difflib
 import json
 import re
 from dataclasses import dataclass
+
+from inheritance import ABOUT_ITSELF, has_inherited_nozzle
 
 ACCOUNT, ORCA_GUI, GIT = "account", "orca-gui", "presets/current"
 PLACES = (ACCOUNT, ORCA_GUI, GIT)
@@ -27,25 +32,74 @@ NEVER_IN_A_COMMA_LIST = re.compile(r'[,;\\"\r\n]')
 @dataclass
 class Difference:
     """A field whose value isn't the same in every place that has the
-    preset. texts: place -> the value in the account's form, or None where
-    the field isn't set, in the order of PLACES."""
+    preset. The dicts have the places in the order of PLACES."""
     field: str
-    texts: dict
+    texts: dict  # place -> the value there in the account's form, inherited or not; None when it isn't known
+    shown: dict  # place -> how the value there is told
+    left_out: set  # the places where the preset itself doesn't set the field
+    problems: set  # why inherited values are unknown
 
 
-def differences(settings):
+def differences(settings, parents):
     """settings: place -> the preset's settings there, for each place that
-    has the preset."""
+    has the preset. parents: place -> the Parent it inherits from there, or
+    None."""
     found = []
-    for field in sorted(set().union(*settings.values())):
-        texts = {place: _plain_text(settings[place][field]) if field in settings[place] else None
-                 for place in PLACES if place in settings}
-        if texts.get(ORCA_GUI) is not None:
-            others = [text for place, text in texts.items() if place != ORCA_GUI and text is not None]
-            texts[ORCA_GUI] = _account_form(settings[ORCA_GUI][field], others)
-        if len(set(texts.values())) > 1:
-            found.append(Difference(field, texts))
+    for field in sorted({field for own in settings.values() for field in own}):
+        difference = _compared(field, settings, parents)
+        if len(set(difference.texts.values())) > 1:
+            found.append(difference)
     return found
+
+
+def _compared(field, settings, parents):
+    filled = {place: parents[place].fill(field, own[field]) if parents[place] else own[field]
+              for place, own in settings.items() if field in own}
+    own_texts = {place: _plain_text(value) for place, value in filled.items()}
+    if ORCA_GUI in filled:
+        others = [text for place, text in own_texts.items() if place != ORCA_GUI]
+        own_texts[ORCA_GUI] = _account_form(filled[ORCA_GUI], others)
+    result = Difference(field, {}, {}, set(settings) - set(filled), set())
+    for place in PLACES:
+        if place not in settings:
+            continue
+        if place in filled:
+            text = own_texts[place]
+            note, problem = _nil_note(field, settings[place][field], filled[place], parents[place])
+            shown = _shown(text) + note
+        else:
+            text, shown, problem = _left_out(field, parents[place], own_texts.values())
+        result.texts[place], result.shown[place] = text, shown
+        if problem:
+            result.problems.add(problem)
+    return result
+
+
+def _left_out(field, parent, others):
+    """The text a value that isn't set amounts to, how it is told, and why
+    it is unknown when a parent couldn't be read."""
+    if parent is None or field in ABOUT_ITSELF:
+        return None, "not set", None
+    forms = parent.forms(field)
+    if forms is None:
+        return None, f"not set (inherits {_unknown(parent)})", parent.problem
+    texts = [_account_form(form, others) for form in forms]
+    text = next((text for text in texts if text in others), texts[0])
+    return text, f"not set (inherits {_shown(text)})", None
+
+
+def _nil_note(field, saved, filled, parent):
+    """What to add to a value saved with nil for a nozzle that inherits its
+    value, and why that is unknown when a parent couldn't be read."""
+    if parent is None or not has_inherited_nozzle(field, saved):
+        return "", None
+    if filled != saved:
+        return f" (saved as {_account_form(saved, [])}, where nil is the inherited value)", None
+    return f" (nil inherits {_unknown(parent)})", parent.problem
+
+
+def _unknown(parent):
+    return "an unknown value" if parent.problem else "Orca's own default, which is unknown"
 
 
 def _plain_text(value):
@@ -95,14 +149,13 @@ def _list_item(text, alone):
 
 def difference_lines(difference):
     """How a difference is shown: each place's value, or for text of several
-    lines only the lines that differ."""
-    texts = difference.texts
-    in_places = {place: text for place, text in texts.items() if text is not None}
+    lines that every place sets only the lines that differ."""
+    in_places = {place: text for place, text in difference.texts.items() if text is not None}
     several_lines = any(LINE_BREAK in text for text in in_places.values())
     lines = []
-    if not several_lines or len(in_places) < len(texts):
+    if not several_lines or difference.left_out:
         lines.append(difference.field)
-        lines += [f"  {place}: {_shown(text)}" for place, text in texts.items()]
+        lines += [f"  {place}: {shown}" for place, shown in difference.shown.items()]
     if several_lines:
         (first, first_text), *rest = in_places.items()
         for place, text in rest:
@@ -113,8 +166,6 @@ def difference_lines(difference):
 
 
 def _shown(text):
-    if text is None:
-        return "not set"
     if LINE_BREAK in text:
         return f"{len(text.split(LINE_BREAK))} lines"
     # What would look the same as another value gets a note
