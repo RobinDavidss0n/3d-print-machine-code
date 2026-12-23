@@ -104,6 +104,12 @@ a value does differ, `status` shows what the left-out one amounts to:
   that nozzle too: `245,255 (saved as nil,255, where nil is the inherited
   value)`. Only in the filament overrides of the printer's retraction, z-hop,
   wipe and ironing is `nil` a value of its own: the printer's value holds.
+- One inherited value counts for every nozzle type (`245` is `245,245`), but
+  only in the fields where Orca keeps one per nozzle type. In others, such as
+  `nozzle_diameter`, a second value is a difference.
+- The list of nozzle types (`filament_extruder_variant` and the like) is never
+  inherited, since Orca reads a preset's values by its own list. A file or an
+  older upload without the list is therefore a difference.
 - `inherits` is compared itself, and each place's left-out values are those
   of the parent it names.
 - When the inherited value is unknown, the difference is shown with "inherits

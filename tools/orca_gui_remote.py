@@ -185,12 +185,14 @@ def version_doubt(vendor):
     try:
         with open(os.path.join(SYSTEM_FOLDER, name), "rb") as f:
             in_orca_gui = f.read()
-        [(_, in_container)] = container_files(f"{PACKED_FOLDER}/{name}", name)
+        in_container = [data for _, data in container_files(f"{PACKED_FOLDER}/{name}", name)]
     except OSError as e:
         return {"vendor": vendor, "reason": f"orca-gui's {name}: {e.strerror}"}
     except Failed as e:
         return {"vendor": vendor, "reason": e.answer["reason"]}
-    return None if in_orca_gui == in_container else {"vendor": vendor, "reason": None}
+    if len(in_container) != 1:
+        return {"vendor": vendor, "reason": f"{name} in {BUILT_IN_CONTAINER} is not one plain file"}
+    return None if in_container == [in_orca_gui] else {"vendor": vendor, "reason": None}
 
 
 def create(request):

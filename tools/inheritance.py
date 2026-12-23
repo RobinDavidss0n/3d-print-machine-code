@@ -6,30 +6,16 @@ one of the user's own that has one further up.
 """
 from dataclasses import dataclass, field
 
+from orca_fields import EXTRUDER_IDS, FILAMENT_OVERRIDES, NOZZLE_TYPES, PER_NOZZLE
 from presets import NAME_FIELDS
 
-# What a preset says of itself, which no other preset takes over.
+# What a preset says of itself, which no other preset takes over. The nozzle
+# types are among it, since Orca reads a file's values by the list in that
+# same file, and only the first value when it has none.
 ABOUT_ITSELF = frozenset({"name", "inherits", "include", "instantiation", "description", "renamed_from",
-                          *NAME_FIELDS.values()})
+                          *NAME_FIELDS.values(), *NOZZLE_TYPES.values(), *EXTRUDER_IDS.values()})
 
-# Filament values that take the place of one of the printer's. Here nil means
-# that the printer's value holds, and that is also what they are when no
-# preset sets them. In every other value nil means the inherited one.
-# From is_filament_extruder_override_key in Orca's PrintConfig.cpp.
-FILAMENT_OVERRIDES = frozenset({
-    "filament_retraction_length", "filament_z_hop", "filament_z_hop_types", "filament_retract_lift_above",
-    "filament_retract_lift_below", "filament_retract_lift_enforce", "filament_retraction_speed",
-    "filament_deretraction_speed", "filament_retract_restart_extra", "filament_retraction_minimum_travel",
-    "filament_retract_length_toolchange", "filament_retract_restart_extra_toolchange", "filament_wipe_distance",
-    "filament_retract_when_changing_layer", "filament_wipe", "filament_retract_before_wipe",
-    "filament_retract_after_wipe", "filament_long_retractions_when_cut", "filament_retraction_distances_when_cut",
-    "filament_retract_length_nc", "filament_ironing_flow", "filament_ironing_spacing", "filament_ironing_inset",
-    "filament_ironing_speed"})
 NIL = "nil"
-
-# The field that lists the nozzle types a preset holds a value for.
-NOZZLES = {"printer": "printer_extruder_variant", "filament": "filament_extruder_variant",
-           "process": "print_extruder_variant"}
 
 
 @dataclass
@@ -49,16 +35,17 @@ class Parent:
 
     def forms(self, name):
         """The value of the field called name, in each form it can be
-        written in: one value may stand for every nozzle. None when it is
-        unknown."""
+        written in: one value of a field that has one per nozzle stands for
+        every nozzle. None when it is unknown."""
         if name in self.settings:
             value = self.settings[name]
         elif name in FILAMENT_OVERRIDES and self.problem is None:
             value = [NIL]
         else:
             return None
-        nozzles = self.settings.get(NOZZLES[self.kind])
-        if isinstance(value, list) and len(value) == 1 and isinstance(nozzles, list) and len(nozzles) > 1:
+        nozzles = self.settings.get(NOZZLE_TYPES[self.kind])
+        if (name in PER_NOZZLE[self.kind] and isinstance(value, list) and len(value) == 1
+                and isinstance(nozzles, list) and len(nozzles) > 1):
             return [value, value * len(nozzles)]
         return [value]
 
