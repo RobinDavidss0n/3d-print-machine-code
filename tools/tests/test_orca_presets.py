@@ -702,6 +702,39 @@ class StatusLeftOutValues(BuiltInPresetsTestCase):
             "    orca-gui: not set\n"
             '    presets/current: "Direct Drive Standard";"Direct Drive High Flow"\n')
 
+    def test_the_nozzle_types_and_their_extruders_are_never_inherited(self):
+        types = '"Direct Drive Standard";"Direct Drive High Flow"'
+        cases = [  # the preset, the field, its text and its value in a file
+            ("printer", PRINTER, "printer_extruder_variant", types, TWO_NOZZLES),
+            ("printer", PRINTER, "printer_extruder_id", "1,1", ["1", "1"]),
+            ("process", PROCESS, "print_extruder_variant", types, TWO_NOZZLES),
+            ("process", PROCESS, "print_extruder_id", "1,1", ["1", "1"]),
+        ]
+        for kind, name, field, text, value in cases:
+            with self.subTest(field):
+                self.setUp()
+                self.remote.built_in(kind, "The parent", {field: value})
+                self.everywhere(kind, name, {"inherits": "The parent", field: text}, {"inherits": "The parent"})
+
+                self.assertEqual(self.run_tool("status"), (1, (
+                    f"{HEADLINE} 1 of 1\n"
+                    "\n"
+                    f"{kind} '{name}'\n"
+                    f"  {field}\n"
+                    f"    account: {text}\n"
+                    "    orca-gui: not set\n"
+                    f"    presets/current: {text}\n"), ""))
+
+    def test_an_older_upload_without_the_list_of_nozzle_types_is_a_difference(self):
+        text = {"filament_extruder_variant": '"Direct Drive Standard";"Direct Drive High Flow"'}
+        self.petg(orca={"filament_extruder_variant": TWO_NOZZLES}, git=text)
+
+        self.assert_differs(
+            "  filament_extruder_variant\n"
+            "    account: not set\n"
+            '    orca-gui: "Direct Drive Standard";"Direct Drive High Flow"\n'
+            '    presets/current: "Direct Drive Standard";"Direct Drive High Flow"\n')
+
     def test_text_of_several_lines_is_compared_line_by_line_with_the_inherited_text(self):
         text = {"filament_start_gcode": '"; start\\n{if true}M106 P3 S255"'}
         self.petg(account=text, git=text)
@@ -1068,23 +1101,14 @@ class StatusBuiltInVersions(BuiltInPresetsTestCase):
 
                 self.assert_same_with_note(f"BBL: their versions could not be compared: {reason}")
 
-    def test_a_version_file_that_docker_hands_over_as_a_link_leaves_the_built_in_values_unknown(self):
+    def test_a_version_file_that_docker_hands_over_as_a_link_is_told_and_the_values_still_compared(self):
         packed = self.packed / "BBL.opc"
         packed.rename(self.packed / "BBL-2.opc")
         packed.symlink_to("BBL-2.opc")
         self.petg(account={"filament_type": "PETG"})
 
-        code, out, err = self.run_tool("status")
-
-        self.assertEqual((code, err), (1, ""))
-        self.assertTrue(out.startswith(
-            f"{HEADLINE} 1 of 1\n\nfilament '{PETG}'\n"
-            "  filament_type\n"
-            "    account: PETG\n"
-            "    orca-gui: not set (inherits an unknown value)\n"
-            "    presets/current: not set (inherits an unknown value)\n"
-            f"\n{UNKNOWN_VALUES}\n"
-            "  the command for Orca's built-in presets on printer-vm failed (exit 1): "), out)
+        self.assert_same_with_note("BBL: their versions could not be compared: "
+                                   "BBL.opc in orca-slicer-api is not one plain file")
 
     def test_the_library_a_bambu_preset_inherits_from_counts_too(self):
         self.remote.built_in("filament", "Panchroma @base", {"filament_type": ["PVA"]}, vendor="OrcaFilamentLibrary")
